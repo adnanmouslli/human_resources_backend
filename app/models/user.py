@@ -147,8 +147,26 @@ class User(db.Model):
         return self.is_super_admin() or self.is_hr_viewer()
 
     def can_self_manual_attendance(self):
-        """هل يُسمح لهذا المستخدم بتسجيل بصمته يدوياً من التطبيق؟"""
+        """
+        هل يُسمح لهذا المستخدم بتسجيل بصمته يدوياً من التطبيق؟
+        (موظف أو مدير) عند تفعيل allow_manual_attendance. البصمة الذاتية تنزل دائماً pending
+        وتحتاج موافقة من فوقه؛ لا يوجد أي طريق يُدخل بها المستخدم بصمته لنفسه معتمدة مباشرة.
+        """
         return bool(getattr(self, 'allow_manual_attendance', False)) and bool(self.employee_id)
+
+    def can_modify_attendance_of(self, employee_id):
+        """
+        هل يضيف/يعدّل/يحذف هذا المستخدم سجلات حضور الموظف employee_id؟
+        مدير النظام لأي موظف، والمدير (رئيس/نائب فرع أو قسم) لموظفي نطاقه فقط وليس لنفسه أبداً.
+        (البصمة الذاتية للموظف العادي تمر عبر /checkin و /checkout بشرط can_self_manual_attendance)
+        """
+        if self.is_super_admin():
+            return True
+        if self.user_type not in ('branch_head', 'branch_deputy', 'department_head', 'department_deputy'):
+            return False
+        if self.employee_id and self.employee_id == employee_id:
+            return False
+        return employee_id in {e.id for e in self.get_accessible_employees(include_inactive=True)}
 
     # دوال إدارة الأقسام والفروع المتعددة
     def add_department_management(self, department_id, role_type='head'):

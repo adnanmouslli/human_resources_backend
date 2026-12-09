@@ -26,7 +26,7 @@ def real_app() -> SimpleNamespace:
     try:
         from app import utils
         from app.models.user import User
-        from app.routes import auth, user
+        from app.routes import auth, user, attendance, MonthlyAttendance
         from sqlalchemy.orm import configure_mappers
 
         # نحلّ علاقات النماذج الآن (وهي محمّلة)، ونحتفظ بمراجع قوية لكل الوحدات:
@@ -41,5 +41,6 @@ def real_app() -> SimpleNamespace:
             sys.modules.update(stubbed)
 
     _cache = SimpleNamespace(utils=utils, User=User, auth_routes=auth, user_routes=user,
+                             attendance_routes=attendance, monthly_routes=MonthlyAttendance,
                              _modules=real_modules)
     return _cache

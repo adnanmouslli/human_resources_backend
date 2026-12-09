@@ -9,6 +9,18 @@ import json
 
 monthly_attendance_bp = Blueprint('monthly_attendance', __name__)
 
+
+def _deny_if_cannot_modify(user, employee_id):
+    """
+    تعديل سجلات الدوام: المدير العام أو مدير ضمن نطاقه، ولا أحد لنفسه.
+    (كانت مسارات التعديل هنا بلا أي فحص صلاحيات.) يعيد رد 403 أو None.
+    """
+    if user.can_modify_attendance_of(employee_id):
+        return None
+    if user.employee_id and user.employee_id == employee_id:
+        return jsonify({'message': 'غير مسموح: لا يمكنك تسجيل بصمتك بنفسك، يقوم مديرك الأعلى بذلك'}), 403
+    return jsonify({'message': 'غير مسموح: هذا الموظف خارج نطاق صلاحياتك'}), 403
+
 # إنشاء سجل دوام جديد
 @monthly_attendance_bp.route('/api/monthly-attendance', methods=['POST'])
 @token_required
@@ -25,6 +37,10 @@ def create_monthly_attendance(user_id):
         employee = Employee.query.get(data['employee_id'])
         if not employee:
             return jsonify({'message': 'Employee not found'}), 404
+
+        denied = _deny_if_cannot_modify(user_id, employee.id)
+        if denied:
+            return denied
 
         # التحقق من عدم وجود سجل لنفس اليوم
         existing_record = MonthlyAttendance.query.filter(
@@ -75,6 +91,10 @@ def checkout(user_id, id):
         attendance = MonthlyAttendance.query.get(id)
         if not attendance:
             return jsonify({'message': 'Attendance record not found'}), 404
+
+        denied = _deny_if_cannot_modify(user_id, attendance.employee_id)
+        if denied:
+            return denied
 
         if attendance.check_out:
             return jsonify({'message': 'Checkout already recorded'}), 400
@@ -212,6 +232,10 @@ def update_attendance(user_id, id):
         if not attendance:
             return jsonify({'message': 'Attendance record not found'}), 404
 
+        denied = _deny_if_cannot_modify(user_id, attendance.employee_id)
+        if denied:
+            return denied
+
         data = request.get_json()
         
         # تحديث الحقول المسموح بها
@@ -252,6 +276,10 @@ def delete_attendance(user_id, id):
         attendance = MonthlyAttendance.query.get(id)
         if not attendance:
             return jsonify({'message': 'Attendance record not found'}), 404
+
+        denied = _deny_if_cannot_modify(user_id, attendance.employee_id)
+        if denied:
+            return denied
 
         db.session.delete(attendance)
         db.session.commit()

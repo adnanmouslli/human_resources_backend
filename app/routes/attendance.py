@@ -400,13 +400,7 @@ def delete_attendance(user_id, id):
 
 def _can_modify_attendance_of(user, emp_id):
     """المدير العام، أو مدير فرع/قسم لموظف ضمن نطاقه (وليس لنفسه)."""
-    if user.is_super_admin():
-        return True
-    if user.user_type not in ('branch_head', 'branch_deputy', 'department_head', 'department_deputy'):
-        return False
-    if user.employee_id and user.employee_id == emp_id:
-        return False
-    return emp_id in {e.id for e in user.get_accessible_employees(include_inactive=True)}
+    return user.can_modify_attendance_of(emp_id)
 
 
 @attendance_bp.route('/api/attendances/employee/<int:empId>/date/<date_str>', methods=['DELETE'])
@@ -912,6 +906,13 @@ def bulk_check_out(user):
             results.append(result)
             continue
 
+        # البصمة الذاتية لا تُضاف إلى سجل مرفوض (يراجعه المدير الأعلى)
+        if is_self_punch and can_self_punch and att.status == 'rejected':
+            result['message'] = 'سجل حضورك لهذا اليوم مرفوض، راجع مديرك الأعلى'
+            result['attendance'] = _attendance_to_dict(att)
+            results.append(result)
+            continue
+
         try:
             check_out_time = _parse_time_or_none(item.get('checkOutTime'), 'checkOutTime') or datetime.now().time()
         except ValueError:
@@ -944,9 +945,9 @@ def bulk_check_out(user):
                 continue
 
         if is_self_punch and can_self_punch:
-            # البصمة الذاتية تبقى بانتظار الموافقة (لا يعتمد الموظف نفسه)
-            if att.status not in ('approved', 'rejected'):
-                att.status = 'pending'
+            # البصمة الذاتية دائماً بانتظار موافقة من فوقه، حتى لو كان سجل اليوم معتمداً
+            # (مثلاً دخول من جهاز البصمة): وقت الانصراف اليدوي لا ينزل معتمداً مباشرة.
+            att.status = 'pending'
         elif is_manager:
             status = item.get('status', att.status or 'approved')
             if status in ['pending', 'approved', 'rejected']:
@@ -2433,6 +2434,15 @@ def checkout_by_attendance_id(current_user, attendance_id):
             }), 404
 
         # التحقق من عدم وجود تسجيل خروج مسبق
+        # الصلاحية: المدير العام أو مدير ضمن نطاقه، ولا أحد يسجّل خروجه لنفسه
+        # (كان هذا المسار بلا أي فحص: أي مستخدم يسجّل خروج أي سجل، ومنه سجله هو)
+        if not current_user.can_modify_attendance_of(attendance.empId):
+            if current_user.employee_id and current_user.employee_id == attendance.empId:
+                msg = 'غير مسموح: لا يمكنك تسجيل بصمتك بنفسك، يقوم مديرك الأعلى بذلك'
+            else:
+                msg = 'غير مسموح: هذا السجل خارج نطاق صلاحياتك'
+            return jsonify({'status': 'error', 'message': msg}), 403
+
         if attendance.checkOutTime:
             return jsonify({
                 'status': 'error',
