@@ -338,7 +338,7 @@ def get_all_leaves(user):
         # فلترة الإجازات حسب صلاحيات المستخدم
         query = Leave.query
         
-        if not current_user.is_super_admin():
+        if not current_user.can_view_all():
             accessible_employee_ids = [emp.id for emp in current_user.get_accessible_employees()]
             if accessible_employee_ids:
                 query = query.filter(Leave.employee_id.in_(accessible_employee_ids))
@@ -423,7 +423,7 @@ def get_leave(user, leave_id):
         current_user = User.query.get(user.id)
         
         # التحقق من صلاحية الوصول
-        if not current_user.is_super_admin():
+        if not current_user.can_view_all():
             accessible_employee_ids = [emp.id for emp in current_user.get_accessible_employees()]
             if leave.employee_id not in accessible_employee_ids and leave.employee_id != current_user.employee_id:
                 return jsonify({'message': 'ليس لديك صلاحية للوصول إلى هذه الإجازة'}), 403
@@ -444,7 +444,7 @@ def get_employee_leaves(user, employee_id):
             return jsonify({'message': 'المستخدم غير موجود'}), 404
 
         # التحقق من صلاحية الوصول للموظف
-        if not current_user.is_super_admin():
+        if not current_user.can_view_all():
             accessible_employee_ids = [emp.id for emp in current_user.get_accessible_employees()]
             if employee_id not in accessible_employee_ids and employee_id != current_user.employee_id:
                 return jsonify({'message': 'ليس لديك صلاحية للوصول إلى إجازات هذا الموظف'}), 403
@@ -563,7 +563,7 @@ def get_leave_statistics(user):
         # فلترة الإجازات حسب صلاحيات المستخدم
         query = Leave.query
         
-        if not current_user.is_super_admin():
+        if not current_user.can_view_all():
             accessible_employee_ids = [emp.id for emp in current_user.get_accessible_employees()]
             if accessible_employee_ids:
                 query = query.filter(Leave.employee_id.in_(accessible_employee_ids))

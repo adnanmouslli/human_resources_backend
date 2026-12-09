@@ -42,7 +42,8 @@ class User(db.Model):
     # قفل التطبيق حتى بصمة الدخول وبعد الخروج (للموظفين الذين يبصمون من الجهاز)
     app_access_require_checkin = db.Column(db.Boolean, default=False, nullable=False)
     
-    # أنواع المستخدمين: super_admin, branch_head, department_head, branch_deputy, department_deputy, employee
+    # أنواع المستخدمين: super_admin, branch_head, department_head, branch_deputy, department_deputy, employee,
+    # hr_viewer (موارد بشرية: عرض ومتابعة فقط لكل الموظفين، بدون أي تعديل)
     user_type = db.Column(db.String(50), nullable=False)
     
     # ربط المستخدم بالموظف (null في حالة super_admin)
@@ -133,6 +134,17 @@ class User(db.Model):
     def is_employee(self):
         """التحقق مما إذا كان المستخدم موظف عادي"""
         return self.user_type == 'employee'
+
+    def is_hr_viewer(self):
+        """
+        مستخدم الموارد البشرية للعرض والمتابعة فقط:
+        يرى كل الموظفين والسجلات، وأي طلب تعديل يُرفض مركزياً في token_required.
+        """
+        return self.user_type == 'hr_viewer'
+
+    def can_view_all(self):
+        """هل يرى المستخدم بيانات كل الموظفين؟ (مدير النظام أو مستخدم الموارد البشرية)"""
+        return self.is_super_admin() or self.is_hr_viewer()
 
     def can_self_manual_attendance(self):
         """هل يُسمح لهذا المستخدم بتسجيل بصمته يدوياً من التطبيق؟"""
@@ -297,8 +309,8 @@ class User(db.Model):
                 return query
             return query.filter(Employee.is_active == True)
 
-        if self.is_super_admin():
-            # super admin يمكنه الوصول إلى جميع الموظفين
+        if self.can_view_all():
+            # super admin ومستخدم الموارد البشرية (عرض فقط) يصلون إلى جميع الموظفين
             return _apply_active_filter(Employee.query).all()
 
         elif self.is_branch_head() or self.is_branch_deputy():
@@ -338,8 +350,8 @@ class User(db.Model):
         """الحصول على قائمة العطل التي يمكن للمستخدم الوصول إليها"""
         from app.models.holiday import Holiday
         
-        if self.is_super_admin():
-            # super admin يمكنه الوصول إلى جميع العطل
+        if self.can_view_all():
+            # super admin ومستخدم الموارد البشرية يصلون إلى جميع العطل
             return Holiday.query.filter_by(is_active=True).all()
         
         elif self.is_branch_head() or self.is_branch_deputy():
@@ -530,6 +542,10 @@ class User(db.Model):
         # Super admin لديه كل الصلاحيات
         if self.is_super_admin():
             return True
+
+        # الموارد البشرية: عرض فقط لكل الموارد
+        if self.is_hr_viewer():
+            return action == 'view'
         
         # صلاحيات رئيس الفرع
         if self.is_branch_head():
@@ -588,8 +604,8 @@ class User(db.Model):
         """
         from app.models.transaction import Transaction
         
-        if self.is_super_admin():
-            # السوبر أدمن يمكنه الوصول إلى جميع المعاملات
+        if self.can_view_all():
+            # السوبر أدمن ومستخدم الموارد البشرية يصلون إلى جميع المعاملات
             return Transaction.query.all()
         
         # الحصول على الموظفين الذين يمكن الوصول إليهم

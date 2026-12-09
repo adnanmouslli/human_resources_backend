@@ -4546,7 +4546,7 @@ def get_manual_attendances(user):
     - يمكن فلترة حسب الموظف والتاريخ
     - يعرض فقط السجلات ضمن صلاحيات المستخدم
     """
-    if user.user_type not in ['super_admin', 'branch_head', 'branch_deputy', 'department_head', 'department_deputy']:
+    if user.user_type not in ['super_admin', 'dev', 'hr_viewer', 'branch_head', 'branch_deputy', 'department_head', 'department_deputy']:
         return jsonify({'message': 'غير مسموح: يتطلب صلاحيات مدير'}), 403
 
     # الحصول على معاملات الاستعلام

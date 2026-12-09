@@ -28,6 +28,42 @@ from functools import wraps
 from flask import request, jsonify
 from app.models.user import User
 
+import re
+
+# طلبات غير القراءة المسموحة لمستخدم الموارد البشرية (hr_viewer): كلها تخص حسابه فقط.
+_HR_VIEWER_WRITE_WHITELIST = (
+    ('PUT', re.compile(r'^/api/notifications/\d+/(read|unread)$')),
+    ('PUT', re.compile(r'^/api/notifications/mark-all-read$')),
+    ('DELETE', re.compile(r'^/api/notifications/\d+$')),
+    ('POST', re.compile(r'^/api/notifications/device-token$')),
+    ('DELETE', re.compile(r'^/api/notifications/device-token$')),
+    ('PUT', re.compile(r'^/api/notifications/settings$')),
+)
+# مسارات تخص حساب المستخدم نفسه فقط (رقم المستخدم في المسار يجب أن يطابقه):
+# تغيير كلمة المرور، وتعديل البروفايل (الاسم/كلمة المرور فقط، يفرضه update_user)
+_HR_VIEWER_OWN_ACCOUNT = (
+    re.compile(r'^/api/users/(\d+)/change-password$'),
+    re.compile(r'^/api/auth/update/(\d+)$'),
+)
+
+
+def _hr_viewer_request_allowed(user):
+    """هل يُسمح لمستخدم الموارد البشرية بهذا الطلب؟ القراءة دائماً، والتعديل لحسابه فقط."""
+    method = request.method.upper()
+    if method in ('GET', 'HEAD', 'OPTIONS'):
+        return True
+    path = request.path.rstrip('/')
+    for allowed_method, pattern in _HR_VIEWER_WRITE_WHITELIST:
+        if method == allowed_method and pattern.match(path):
+            return True
+    if method == 'PUT':
+        for pattern in _HR_VIEWER_OWN_ACCOUNT:
+            m = pattern.match(path)
+            if m and int(m.group(1)) == user.id:
+                return True
+    return False
+
+
 def token_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
@@ -55,6 +91,11 @@ def token_required(f):
         
         if not user.is_active:
             return jsonify({'message': 'الحساب غير نشط'}), 403
+
+        # مستخدم الموارد البشرية (hr_viewer) للعرض فقط: يُرفض أي طلب تعديل
+        # مركزياً هنا، إلا ما يخص حسابه الشخصي (الإشعارات وكلمة مروره).
+        if user.is_hr_viewer() and not _hr_viewer_request_allowed(user):
+            return jsonify({'message': 'حساب الموارد البشرية للعرض فقط: لا يمكنك تعديل البيانات'}), 403
 
         # تمرير كائن المستخدم إلى المسار
         return f(user, *args, **kwargs)

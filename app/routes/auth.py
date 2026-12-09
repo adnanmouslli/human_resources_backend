@@ -1,14 +1,24 @@
 from flask import Blueprint, request, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from app.models import User
-from app.utils import generate_token
+from app.utils import generate_token, token_required
 from app import db
 
 auth_routes = Blueprint('auth', __name__)
 
 @auth_routes.route('/api/auth/register', methods=['POST'])
-def register():
-    data = request.get_json()
+@token_required
+def register(current_user):
+    # أمان: كان هذا المسار مفتوحاً بدون تسجيل دخول (أي أحد يقدر ينشئ super_admin).
+    # الآن لمدير النظام فقط. (الواجهة تنشئ المستخدمين عبر POST /api/users.)
+    if not current_user.is_super_admin():
+        return jsonify({'message': 'غير مصرح: لمدير النظام فقط'}), 403
+
+    data = request.get_json() or {}
+
+    # لا ينشئ حساب dev إلا dev آخر
+    if data.get('user_type') == 'dev' and not current_user.is_dev():
+        return jsonify({'message': 'غير مصرح بإنشاء هذا النوع من المستخدمين'}), 403
 
     # تحقق من الحقول المطلوبة
     required_fields = ['username', 'password', 'user_type', 'is_active']
@@ -37,13 +47,36 @@ def register():
     
     return jsonify({'message': 'تم إنشاء المستخدم بنجاح'}), 201
 
+# حقول يستطيع المستخدم تعديلها في حسابه هو (صفحة البروفايل)
+_SELF_EDITABLE_FIELDS = {'username', 'password'}
+
+
 @auth_routes.route('/api/auth/update/<int:user_id>', methods=['PUT'])
-def update_user(user_id):
-    data = request.get_json()
-    
+@token_required
+def update_user(current_user, user_id):
+    # أمان: كان هذا المسار مفتوحاً بدون تسجيل دخول (أي أحد يغيّر نوع/كلمة مرور أي مستخدم).
+    # الآن: المستخدم يعدّل اسمه وكلمة مروره فقط في حسابه، ومدير النظام يعدّل أي مستخدم.
+    data = request.get_json() or {}
+
     user = User.query.get(user_id)
     if not user:
         return jsonify({'message': 'المستخدم غير موجود'}), 404
+
+    # حسابات dev لا يصل إليها إلا dev
+    if user.is_dev() and not current_user.is_dev():
+        return jsonify({'message': 'المستخدم غير موجود'}), 404
+
+    is_self = current_user.id == user.id
+    if not current_user.is_super_admin():
+        if not is_self:
+            return jsonify({'message': 'غير مصرح: لا يمكنك تعديل حساب مستخدم آخر'}), 403
+        forbidden = sorted(set(data) - _SELF_EDITABLE_FIELDS)
+        if forbidden:
+            return jsonify({'message': 'غير مصرح بتعديل هذه الحقول: ' + ', '.join(forbidden)}), 403
+
+    # لا يرقّي أحدٌ مستخدماً إلى dev إلا dev
+    if data.get('user_type') == 'dev' and not current_user.is_dev():
+        return jsonify({'message': 'غير مصرح بهذا النوع من المستخدمين'}), 403
 
     # تحديث اسم المستخدم إن وجد
     if 'username' in data:

@@ -279,7 +279,7 @@ def get_transactions(user):
         # فلترة المعاملات حسب صلاحيات المستخدم
         query = Transaction.query
         
-        if not current_user.is_super_admin():
+        if not current_user.can_view_all():
             # إظهار المعاملات التي يمكن للمستخدم الوصول إليها
             accessible_employee_ids = [emp.id for emp in current_user.get_accessible_employees()]
             
@@ -390,7 +390,7 @@ def get_transaction(user, transaction_id):
         current_user = User.query.get(user.id)
         
         # التحقق من صلاحية الوصول
-        if not current_user.is_super_admin():
+        if not current_user.can_view_all():
             accessible_employee_ids = [emp.id for emp in current_user.get_accessible_employees()]
             if transaction.employee_id not in accessible_employee_ids and transaction.requested_by != user.id:
                 return jsonify({'message': 'ليس لديك صلاحية للوصول إلى هذه المعاملة'}), 403
@@ -682,7 +682,7 @@ def get_transaction_statistics(user):
         # فلترة المعاملات حسب صلاحيات المستخدم
         query = Transaction.query
         
-        if not current_user.is_super_admin():
+        if not current_user.can_view_all():
             accessible_employee_ids = [emp.id for emp in current_user.get_accessible_employees()]
             if accessible_employee_ids:
                 query = query.filter(Transaction.employee_id.in_(accessible_employee_ids))

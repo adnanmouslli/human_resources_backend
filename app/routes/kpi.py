@@ -31,6 +31,14 @@ def _admin_or_manager(user):
 def _is_admin(user):
     return user.user_type == 'super_admin'
 
+def _can_view_all(user):
+    """قراءة فقط: مدير النظام أو مستخدم الموارد البشرية (hr_viewer) يرون كل الموظفين."""
+    return user.can_view_all()
+
+def _can_view_reports(user):
+    """قراءة التقارير والملخصات: المدراء + مستخدم الموارد البشرية."""
+    return _admin_or_manager(user) or user.is_hr_viewer()
+
 def _get_accessible_employee_ids(user) -> list:
     """
     يُعيد قائمة بمعرّفات الموظفين الذين يحق للمستخدم رؤيتهم.
@@ -47,7 +55,7 @@ def _can_access_employee(user, employee_id: int) -> bool:
     """
     هل يملك المستخدم صلاحية الوصول لبيانات موظف معين؟
     """
-    if _is_admin(user):
+    if _can_view_all(user):
         return True
     return employee_id in _get_accessible_employee_ids(user)
 
@@ -1252,7 +1260,7 @@ def get_monthly_summary(user):
     # التحقق من صلاحية الوصول:
     # - admin/manager: يرى فقط موظفيه
     # - موظف عادي: يرى نفسه فقط إذا كان allow_self_view مفعّلاً
-    if _admin_or_manager(user):
+    if _can_view_reports(user):
         if not _can_access_employee(user, employee_id):
             return jsonify({'message': 'ليس لديك صلاحية لعرض ملخص هذا الموظف'}), 403
     else:
@@ -1383,7 +1391,7 @@ def report_employee(user):
         return jsonify({'message': 'employee_id مطلوب'}), 400
 
     # التحقق من صلاحية الوصول
-    if _admin_or_manager(user):
+    if _can_view_reports(user):
         if not _can_access_employee(user, employee_id):
             return jsonify({'message': 'ليس لديك صلاحية لعرض تقرير هذا الموظف'}), 403
     else:
@@ -1452,7 +1460,7 @@ def report_department(user):
         return jsonify({'message': 'department_id و year و month مطلوبة'}), 400
 
     # التحقق: رئيس القسم يرى قسمه فقط، رئيس الفرع يرى أقسام فرعه فقط
-    if not _is_admin(user):
+    if not _can_view_all(user):
         accessible_ids = _get_accessible_employee_ids(user)
         # نتحقق أن القسم المطلوب يحتوي على موظفين ضمن نطاق المستخدم
         dept_employees = Employee.query.filter_by(department_id=dept_id).filter(Employee.is_active == True).all()
@@ -1462,7 +1470,7 @@ def report_department(user):
 
     employees = Employee.query.filter_by(department_id=dept_id).filter(Employee.is_active == True).all()
     # تصفية الموظفين حسب نطاق صلاحية المستخدم
-    if not _is_admin(user):
+    if not _can_view_all(user):
         accessible_ids = _get_accessible_employee_ids(user)
         employees = [e for e in employees if e.id in accessible_ids]
     result = []
@@ -1515,7 +1523,7 @@ def report_comparison(user):
         return jsonify({'message': 'employee_ids و year و month مطلوبة'}), 400
 
     # تصفية حسب نطاق الصلاحيات قبل تطبيق الحد الأقصى
-    if not _is_admin(user):
+    if not _can_view_all(user):
         accessible_ids = _get_accessible_employee_ids(user)
         employee_ids = [eid for eid in employee_ids if eid in accessible_ids]
 
@@ -1558,7 +1566,7 @@ def report_company_overview(user):
 
     # admin → يرى الكل | المديرون → يرون موظفيهم فقط
     q = KpiMonthlySummary.query.filter_by(year=year, month=month)
-    if not _is_admin(user):
+    if not _can_view_all(user):
         accessible_ids = _get_accessible_employee_ids(user)
         q = q.filter(KpiMonthlySummary.employee_id.in_(accessible_ids))
 

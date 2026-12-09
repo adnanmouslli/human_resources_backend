@@ -28,12 +28,12 @@ def create_user(current_user_id):
             return jsonify({'message': 'اسم المستخدم موجود بالفعل'}), 400
         
         # التحقق من صحة نوع المستخدم
-        valid_user_types = ['super_admin', 'dev', 'branch_head', 'department_head', 'branch_deputy', 'department_deputy', 'employee']
+        valid_user_types = ['super_admin', 'dev', 'hr_viewer', 'branch_head', 'department_head', 'branch_deputy', 'department_deputy', 'employee']
         if data['user_type'] not in valid_user_types:
             return jsonify({'message': 'نوع المستخدم غير صالح'}), 400
 
-        # إذا كان المستخدم ليس مدير نظام أو مطور، يجب تحديد معرف الموظف
-        if data['user_type'] not in ('super_admin', 'dev') and not data.get('employee_id'):
+        # إذا كان المستخدم ليس مدير نظام أو مطور أو موارد بشرية، يجب تحديد معرف الموظف
+        if data['user_type'] not in ('super_admin', 'dev', 'hr_viewer') and not data.get('employee_id'):
             return jsonify({'message': 'معرف الموظف مطلوب لهذا النوع من المستخدمين'}), 400
         
         employee_id = data.get('employee_id')
@@ -358,7 +358,7 @@ def update_user(current_user_id, id):
         
         # تحديث نوع المستخدم
         if data.get('user_type'):
-            valid_user_types = ['super_admin', 'dev', 'branch_head', 'department_head', 'branch_deputy', 'department_deputy', 'employee']
+            valid_user_types = ['super_admin', 'dev', 'hr_viewer', 'branch_head', 'department_head', 'branch_deputy', 'department_deputy', 'employee']
             if data['user_type'] not in valid_user_types:
                 return jsonify({'message': 'نوع المستخدم غير صالح'}), 400
 
@@ -366,7 +366,7 @@ def update_user(current_user_id, id):
             new_user_type = data['user_type']
 
             # إذا كان التغيير من مدير نظام/مطور إلى نوع آخر، يجب تحديد معرف الموظف
-            if old_user_type in ('super_admin', 'dev') and new_user_type not in ('super_admin', 'dev') and not user.employee_id and not data.get('employee_id'):
+            if old_user_type in ('super_admin', 'dev', 'hr_viewer') and new_user_type not in ('super_admin', 'dev', 'hr_viewer') and not user.employee_id and not data.get('employee_id'):
                 return jsonify({'message': 'معرف الموظف مطلوب لهذا النوع من المستخدمين'}), 400
             
             # تحديث معرف الموظف
@@ -578,13 +578,20 @@ def change_password(current_user_id, id):
         if user.is_dev() and not current_user_id.is_dev():
             return jsonify({'message': 'المستخدم غير موجود'}), 404
 
+        # أمان: المستخدم يغيّر كلمة مروره هو فقط، ومدير النظام يغيّر كلمة مرور أي مستخدم.
+        # (سابقاً كان أي مستخدم مسجّل يقدر يغيّر كلمة مرور أي حساب)
+        is_self = current_user_id.id == user.id
+        if not is_self and not current_user_id.is_super_admin():
+            return jsonify({'message': 'غير مصرح: لا يمكنك تغيير كلمة مرور مستخدم آخر'}), 403
+
         data = request.get_json()
         
         if not data or not data.get('new_password'):
             return jsonify({'message': 'كلمة المرور الجديدة مطلوبة'}), 400
         
         # التحقق من كلمة المرور القديمة إذا كان المستخدم يغير كلمة المرور الخاصة به
-        if current_user_id == id:
+        # (سابقاً كانت المقارنة بين كائن المستخدم ورقم، فلا يُطلب القديم أبداً)
+        if is_self:
             if not data.get('old_password'):
                 return jsonify({'message': 'كلمة المرور القديمة مطلوبة'}), 400
             
