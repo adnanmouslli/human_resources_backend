@@ -50,8 +50,7 @@ for client in CLIENTS:
     ensure(f"{slug}: api", url=f"https://{domain}/api/health", **http)
 
 ensure("almohtaseb-hr.com", url="https://almohtaseb-hr.com/", expiryNotification=True, **http)
-ensure("jana: legacy IP:3000", url=f"http://{SERVER_IP}:3000/api/health", **http)
-ensure("jana: legacy IP:4000", url=f"http://{SERVER_IP}:4000/", **http)
+# منافذ jana المباشرة 3000/4000 أُغلقت في 2026-11-25، فحُذفت مراقباتها (2026-12-16)
 ensure("monitor dashboard", url="https://monitor.almohtaseb-hr.com/", expiryNotification=True, **http)
 ensure("SQL Server", type=MonitorType.PORT, hostname="hr_sqlserver_temp", port=1433,
        interval=60, retryInterval=60, maxretries=2)

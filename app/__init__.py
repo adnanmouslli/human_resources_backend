@@ -147,6 +147,13 @@ def create_app():
         except Exception as e:
             app.logger.warning(f'employee_transfers: تعذر التحقق من الجدول: {e}')
 
+        # بدلات اليوم المحدد (ea0ae69): لم تُنشأ في القواعد الأقدم من الميزة (jana) فكانت تعطي 500 (آمن للتكرار)
+        try:
+            from app.models.employee_extras import EmployeeDayAllowance
+            EmployeeDayAllowance.__table__.create(bind=db.engine, checkfirst=True)
+        except Exception as e:
+            app.logger.warning(f'employee_day_allowances: تعذر التحقق من الجدول: {e}')
+
         # خبرات المتقدمين: تقسيم "الوظيفة" إلى "المسمى الوظيفي" (job_title) و"المهام" (tasks)
         # عند إضافة job_title لأول مرة تُنقل قيم الوظيفة القديمة (position) إلى المهام - مرة واحدة فقط
         # كل ذلك في معاملة واحدة: إما أن ينجح بالكامل أو لا يتغير شيء (آمن للتكرار)
