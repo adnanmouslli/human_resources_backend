@@ -40,7 +40,7 @@ nginx (على السيرفر نفسه)
 | السيرفر | Contabo VPS `38.242.132.87` — Ubuntu 24.04، 4 أنوية، 3.8GB RAM |
 | الدخول | `ssh root@38.242.132.87` **بالمفتاح فقط** (كلمة السر معطّلة) + fail2ban |
 | DNS | wildcard: أي `*.almohtaseb-hr.com` يشير للسيرفر تلقائياً (Contabo DNS) |
-| الجدار الناري | ufw: يسمح فقط 22، 80، 443، و8081 (askf-ADMS) |
+| الجدار الناري | ufw: يسمح فقط 22، 80، 443 (أُغلق 8081 مع حذف askf في 2026-12-16) |
 | منافذ Docker | Docker **يتجاوز ufw**؛ أي منفذ منشور يجب أن يكون على `127.0.0.1` أو يُضاف إلى `BLOCKED_PORTS` في `/usr/local/sbin/docker-port-guard.sh` (خدمة `docker-port-guard`، حالياً `1434 5000`) |
 | SQL Server | حاوية `hr_sqlserver_temp` (2019 Express) على شبكة `hr_main_network`، ملف compose: `/root/sqlserver-new/` — رغم الاسم هي الإنتاج |
 | الأسرار | `/root/.secrets/` (root فقط): `sql_sa`، `sql_hr_<client>`، `<client>_secret_key`. كل `config.py` لزبون يحوي أسراره أيضاً |
@@ -73,8 +73,9 @@ nginx (على السيرفر نفسه)
 | الزبون | الدومين | المنفذ الداخلي | القاعدة / مستخدمها | ملاحظات |
 |---|---|---|---|---|
 | jana | jana.almohtaseb-hr.com | 31003 | hr_1 / hr_jana | **إنتاج**. عبر الدومين فقط (أُغلقت منافذ IP:3000 و IP:4000 في 2026-11-25) |
-| askf | askf.almohtaseb-hr.com | 31002 | hr_2 / hr_askf | زبون حقيقي لم يبدأ بعد — يصلح للتجارب |
-| sdi | sdi.almohtaseb-hr.com | 31001 | hr_sdi / hr_sdi | أُنشئ بـ `hr new` (أول زبون في البنية الجديدة) |
+| mm | mm.almohtaseb-hr.com | 31001 | hr_mm / hr_mm | أُنشئ بـ `hr new`؛ قاعدة `Arabic_CI_AS` |
+| tayb | tayb.almohtaseb-hr.com | 31002 | hr_tayb / hr_tayb | أُنشئ بـ `hr new` في 2026-12-16 (مكان askf المحذوف)؛ قاعدة `Arabic_CI_AS`؛ أدمن `tayb` |
+| sdi | sdi.almohtaseb-hr.com | 31004 | hr_sdi / hr_sdi | أُعيد إنشاؤه بـ `hr new` في 2026-12-12؛ قاعدة `Arabic_CI_AS`؛ الأدمن `sdi` (كلمة السر في `clients/sdi/admin-initial-password`) |
 
 ### المراقبة والتنبيهات
 - **Uptime Kuma** (`ops/monitor/compose.yml`، حاوية `uptime-kuma` على `127.0.0.1:3901`، بياناته `/srv/monitor/uptime-kuma`)،
@@ -164,8 +165,9 @@ git push origin production                     # يُنصح (السكربت يح
    HR_ADMIN_USER=<username> HR_ADMIN_PASSWORD='<password>' hr new <client> <domain>
    ```
    بدون `HR_ADMIN_PASSWORD` تُولَّد كلمة سر عشوائية وتُحفظ في `/srv/hr/clients/<client>/admin-initial-password`.
-3. ينشئ: قاعدة `hr_<client>` + مستخدم SQL يملكها فقط، `config.py` بأسرار عشوائية، الحاوية، nginx، شهادة SSL،
-   ويتحقق من https. إن فشلت خطوة يطبع ما أُنشئ ليُنظَّف.
+3. ينشئ: قاعدة `hr_<client>` **بـ `COLLATE Arabic_CI_AS`** (ضروري للنصوص العربية؛ بدونها تظهر الأسماء `????`)
+   + مستخدم SQL يملكها فقط، `config.py` بأسرار عشوائية، الحاوية، nginx، شهادة SSL، ويتحقق من https.
+   إن فشلت خطوة يطبع ما أُنشئ ليُنظَّف.
 4. القاعدة فارغة + حساب `super_admin` واحد (لا يُستخدم `create_super_admin()` الذي ينشئ admin/admin).
 
 ## 6.1 مزامنة البصمة — ADMS/Push (أجهزة M2F PRO وأشباهها)
@@ -181,7 +183,7 @@ git push origin production                     # يُنصح (السكربت يح
   ADMS_ALLOWED_SERIALS = ['UFS2253400795', 'UFS2253400796']  # فارغ = أي SN (تجربة فقط)
   ```
 
-**عند الزبون (مثال askf — M2F PRO):**
+**عند الزبون (مثال askf — M2F PRO؛ askf حُذف في 2026-12-16، المثال للتوثيق):**
 1. افصل اتصال برنامج ZKTime المستمر عن الأجهزة إن تعارض مع ADMS.
 2. على الجهاز: **Comm → Cloud Server / ADMS**
    - Enable: ON
@@ -211,13 +213,55 @@ git push origin production                     # يُنصح (السكربت يح
 | البند | الحالة |
 |---|---|
 | SSH | مفاتيح فقط (`/etc/ssh/sshd_config.d/00-hardening.conf`)، `PermitRootLogin prohibit-password`، fail2ban |
-| ufw | مفعّل: 22/80/443 (+8081 askf-ADMS) |
+| ufw | مفعّل: 22/80/443 |
 | SQL Server | المنفذ 1434 مغلق من الإنترنت؛ كلمة سر `sa` قوية؛ كل زبون بمستخدم يملك قاعدته فقط |
 | التطبيق | gunicorn بلا debugger؛ `SECRET_KEY` عشوائي لكل زبون؛ الحاويات على 127.0.0.1 |
 | Webmin | أُزيل |
 | مفتوح بعد | endpoints البصمة بلا مصادقة، GitHub token على السيرفر — انظر المهام |
 
 ## 9. سجل التغييرات
+
+### 2026-12-16
+- **حذف الزبون askf** (بطلب صاحب المشروع). كان فيه 226 موظف و 2475 سجل دوام. الأرشيف `/root/archive/askf-20261216/`:
+  `hr_2-final.bak` (CHECKSUM + VERIFYONLY ناجح)، مجلد الزبون مع uploads و config.py، موقع nginx، أسراره، ونسخ التطبيق.
+  حُذف: الحاوية `hr-askf`، nginx، الشهادة، القاعدة `hr_2` والمستخدم `hr_askf`، الأسرار، قاعدة ufw لـ 8081 (ADMS)، ومراقبات Kuma.
+- **زبون جديد tayb** (`hr new tayb tayb.almohtaseb-hr.com`): `hr_tayb` بـ `Arabic_CI_AS`، المنفذ 31002، أدمن `tayb` (super_admin)، مراقبات Kuma.
+
+### 2026-12-16 (محلياً — لم يُنشر بعد)
+- **أمان:** كل مسارات التعديل في `routes/branch_dept.py` كانت **بلا فحص صلاحية**: أي مستخدم مسجّل (حتى الموظف) يستطيع
+  إنشاء/حذف فرع أو قسم، تعيين نفسه رئيس قسم (`POST /api/departments/<id>/head/<user>`)، أو نقل/إزالة أي موظف
+  (`PUT /api/employees/<id>/assignment`، وطلبها الفارغ يحذف حساب الموظف ومعاملاته). الآن كلها للمدير العام فقط
+  (`super_admin_required` في `utils.py`)، ومثلها `DELETE /api/employees/<id>/assignment`. الواجهة كانت تعرضها للمدير فقط أصلاً.
+  قوائم `GET /api/departments|branches/<id>/employees` (فيها الرواتب) و `/api/employees/unassigned` صارت لمن يرى الكل أو للمدير ضمن نطاقه.
+- **نقل موظف بين الأقسام** مع سجل: `POST /api/employees/<id>/transfer` (`department_id`، `branch_id?`، `effective_date?`، `reason?`، `notes?`)
+  للمدير العام ولرئيس الفرع بين أقسام فروعه؛ يرفض أصحاب المناصب الإدارية (409). جدول جديد `employee_transfers`
+  (يُنشأ تلقائياً في `create_app`). السجل: `GET /api/employees/<id>/transfers` و `GET /api/employee-transfers`.
+  `GET /api/employees/<id>/transfer-options` يعيد هل يستطيع المستخدم النقل وإلى أي فروع/أقسام (للواجهة).
+  الواجهة: تبويب "النقل والسجل" + زر "نقل إلى قسم آخر" في صفحة تفاصيل الموظف (`employee-transfers` component).
+  رئيس القسم الجديد يرى كل سجلات الموظف، والمعاملات المعلقة تنتقل لموافقته تلقائياً. اختبارات: `tests/test_employee_transfer.py`.
+
+### 2026-12-12
+- **إعادة إنشاء الزبون sdi** (`HR_ADMIN_USER=sdi hr new sdi sdi.almohtaseb-hr.com`) بعد حذفه سابقاً (بين 2026-11-28 و 2026-12-12، غير موثّق).
+  فُحصت النسخ القديمة `/root/backups/hr_sdi/` (آخرها 2026-11-28): القاعدة كانت فارغة (حساب الأدمن فقط) وبـ collation لاتيني،
+  فلم تُستعد. الجديدة: `hr_sdi` بـ `Arabic_CI_AS`، المنفذ 31004، health 200، شهادة حتى 2027-03-12. أُضيفت مراقبات Kuma `sdi: site` و `sdi: api`.
+- استيراد موظفي sdi عبر الـ API (من ملف إكسل الزبون): وردية "الوردية الصباحية" 08:00–17:00 الأحد–الخميس (الجمعة والسبت عطلة)،
+  67 مسمى وظيفي (`shift_system`)، 106 موظفين دائمين بنظام ورديات مربوطين بها. الكود = الرقم التسلسلي في الملف،
+  القسم والتخصص في الملاحظات. بلا أقسام (ربط القسم ينشئ حساب مستخدم بكلمة السر الافتراضية) وبلا أرقام بصمة.
+
+### 2026-12-10
+- دور جديد **`hr_viewer`** (موارد بشرية: عرض ومتابعة فقط لكل الموظفين). قفل مركزي في `token_required` يرفض أي طلب تعديل منه
+  إلا ما يخص حسابه. الواجهة: قائمة خاصة + `*appCanEdit` يخفي أزرار التعديل. backend `d6addfd`، frontend `d27250e`.
+- **أمان:** `POST /api/auth/register` و `PUT /api/auth/update/<id>` كانا **بلا مصادقة** (أي أحد ينشئ super_admin أو يغيّر أي حساب) —
+  الآن register للمدير فقط، و update للمستخدم على اسمه/كلمة مروره فقط أو للمدير. `change-password` كان يسمح لأي مستخدم
+  بتغيير كلمة مرور أي حساب (ولا يتحقق من القديمة) — الآن لحسابه مع القديمة، أو للمدير. تحقّق بعد النشر: 401 بلا توكن على الزبائن الثلاثة.
+- نُشرت مع الواجهة أيضاً `64afab1` (سبب الإجازة الإلزامي) التي لم تكن قد أُصدرت.
+- **البصمة الذاتية لا تنزل معتمدة مباشرة** (backend `b732f54`): المفعّل له `allow_manual_attendance` (موظف أو مدير) يسجّل
+  من التطبيق لكنها pending بانتظار من فوقه. أُغلقت 3 طرق كانت تنزّلها مباشرة: الانصراف الذاتي على سجل معتمد (يعيده الآن pending،
+  ويُرفض على سجل مرفوض)، `checkout-by-id` (كان بلا أي فحص)، و `/api/monthly-attendance` (بلا أي فحص) → `User.can_modify_attendance_of`.
+
+### 2026-11-28
+- زبون جديد **mm** (`mm.almohtaseb-hr.com`). أول إنشاء كان بـ collation لاتيني فظهرت الأسماء `????`؛ أُعيد إنشاء `hr_mm` بـ `Arabic_CI_AS` وإعادة الاستيراد.
+- `hr new` صار ينشئ القواعد بـ `COLLATE Arabic_CI_AS` (مثل hr_1/hr_2) حتى لا تتكرر المشكلة.
 
 ### 2026-11-25
 - إغلاق منافذ jana المباشرة 3000/4000: تعطيل `sites-enabled/jana-legacy-ports` + حذف قواعد ufw. الوصول عبر الدومين فقط.
@@ -271,7 +315,7 @@ git push origin production                     # يُنصح (السكربت يح
 - [ ] استبدال GitHub token في `/root/.git-credentials` بـ deploy key للقراءة فقط.
 - [ ] تحديثات النظام (~98 حزمة) + reboot — يحتاج نافذة توقف.
 - [ ] (صاحب المشروع) تغيير كلمة سر root بـ `passwd` (للـ VNC console) وحذف `Egypt-Project/password_vps.txt`.
-- [ ] (صاحب المشروع) تغيير كلمة سر أدمن sdi الضعيفة بعد أول دخول للزبون.
+- [ ] (صاحب المشروع) sdi أُعيد إنشاؤه بكلمة سر عشوائية (2026-12-12): سلّمها للزبون واطلب تغييرها بعد أول دخول، ثم احذف `clients/sdi/admin-initial-password`.
 
 ### مفتوح — تطبيقات
 - [ ] **تطبيق الموبايل:** `lib/core/constant/App_link.dart` معدّل محلياً إلى `https://jana.almohtaseb-hr.com/api` (غير مرفوع ولا منشور) — إصدار نسخة جديدة.
