@@ -28,6 +28,8 @@ def real_app() -> SimpleNamespace:
         from app.models.user import User
         from app.routes import auth, user, attendance, MonthlyAttendance
         from app.routes import branch_dept, employee_transfer
+        from app.routes import employee as employee_routes, payroll as payroll_routes, currency as currency_routes
+        from app.services import currency_service
         from app.services import employee_transfer_service, push_service, employee_notifications
         from sqlalchemy.orm import configure_mappers
 
@@ -46,5 +48,7 @@ def real_app() -> SimpleNamespace:
                              attendance_routes=attendance, monthly_routes=MonthlyAttendance,
                              branch_dept_routes=branch_dept, transfer_routes=employee_transfer,
                              transfer_service=employee_transfer_service,
+                             employee_routes=employee_routes, payroll_routes=payroll_routes,
+                             currency_routes=currency_routes, currency_service=currency_service,
                              _modules=real_modules)
     return _cache

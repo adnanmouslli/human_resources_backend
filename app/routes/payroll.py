@@ -5,6 +5,7 @@ from decimal import Decimal
 from app import db
 from app.models import AttendanceType, Employee, JobTitle, MonthlyAttendance, Attendance, ProductionMonitoring, Advance, Shift, user, EmployeeDayAllowance
 from app.utils import token_required
+from app.services import currency_service
 
 payroll_bp = Blueprint('payroll', __name__)
 
@@ -106,10 +107,14 @@ def calculate_period_payroll(user):
             }
         }
 
+        # مجاميع لكل عملة (المجاميع العامة أعلاه صحيحة فقط حين تكون العملة واحدة)
+        currency_totals = {}
+
         # معالجة كل موظف
         for employee in employees:
             salary_result = calculate_employee_salary_period(employee, start_date, end_date)
-            
+            _add_currency_totals(currency_totals, salary_result)
+
             # تحديث الإحصائيات العامة
             general_statistics['total_basic_salaries'] += Decimal(salary_result['basic_salary'])
             general_statistics['total_allowances'] += Decimal(salary_result['allowances'])
@@ -123,12 +128,15 @@ def calculate_period_payroll(user):
             elif employee.job_title.month_system:
                 monthly_system_employees.append(salary_result)
                 update_monthly_system_statistics(systems_statistics['monthly_system'], salary_result)
+                _system_currency_total(systems_statistics['monthly_system'], salary_result)
             elif employee.job_title.production_system:
                 production_system_employees.append(salary_result)
                 update_production_system_statistics(systems_statistics['production_system'], salary_result)
+                _system_currency_total(systems_statistics['production_system'], salary_result)
             elif employee.job_title.shift_system:
                 shift_system_employees.append(salary_result)
                 update_shift_system_statistics(systems_statistics['shift_system'], salary_result)
+                _system_currency_total(systems_statistics['shift_system'], salary_result)
             else:
                 hourly_employees.append(salary_result)
 
@@ -140,6 +148,14 @@ def calculate_period_payroll(user):
         # تنسيق القيم العشرية إلى نصوص
         format_decimal_values(general_statistics)
         format_system_statistics(systems_statistics)
+
+        general_statistics['currency'] = currency_service.default_currency()
+        general_statistics['currencies'] = currency_service.settings_payload()['currencies']
+        general_statistics['totals_by_currency'] = _currency_totals_list(currency_totals)
+        general_statistics['multi_currency'] = len(currency_totals) > 1
+        for stats in systems_statistics.values():
+            if 'totals_by_currency' in stats:
+                stats['totals_by_currency'] = {c: str(v) for c, v in stats['totals_by_currency'].items()}
 
         # تجميع النتيجة النهائية
         result = {
@@ -158,6 +174,42 @@ def calculate_period_payroll(user):
     except Exception as e:
         print(f"Error in calculate_period_payroll: {str(e)}")
         return jsonify({'message': f'Error calculating payroll: {str(e)}'}), 500
+
+def _currency_fields(employee):
+    code = currency_service.employee_currency(employee)
+    return {'currency': code, 'currency_symbol': currency_service.symbol(code)}
+
+
+_TOTAL_KEYS = ('total_payroll', 'total_basic_salaries', 'total_allowances', 'total_additions', 'total_deductions')
+
+
+def _add_currency_totals(totals, salary_result):
+    """مجاميع منفصلة لكل عملة: لا تُجمع عملتان في رقم واحد."""
+    code = salary_result.get('currency') or currency_service.default_currency()
+    bucket = totals.setdefault(code, {
+        'currency': code, 'currency_symbol': currency_service.symbol(code), 'employee_count': 0,
+        **{k: Decimal('0') for k in _TOTAL_KEYS},
+    })
+    bucket['employee_count'] += 1
+    bucket['total_payroll'] += Decimal(salary_result['net_salary'])
+    bucket['total_basic_salaries'] += Decimal(salary_result['basic_salary'])
+    bucket['total_allowances'] += Decimal(salary_result['allowances'])
+    bucket['total_additions'] += Decimal(salary_result['additions'])
+    bucket['total_deductions'] += Decimal(salary_result['deductions'])
+
+
+def _system_currency_total(stats, salary_result):
+    code = salary_result.get('currency') or currency_service.default_currency()
+    by_cur = stats.setdefault('totals_by_currency', {})
+    by_cur[code] = by_cur.get(code, Decimal('0')) + Decimal(salary_result['net_salary'])
+
+
+def _currency_totals_list(totals):
+    """قائمة مرتبة (الافتراضية أولاً) مع القيم نصوصاً كباقي الاستجابة."""
+    order = currency_service.client_currency_codes()
+    rows = sorted(totals.values(), key=lambda b: order.index(b['currency']) if b['currency'] in order else len(order))
+    return [{k: (str(v) if isinstance(v, Decimal) else v) for k, v in row.items()} for row in rows]
+
 
 def calculate_employee_salary_period(employee, start_date, end_date):
     """حساب راتب موظف واحد لفترة محددة"""
@@ -278,6 +330,7 @@ def calculate_employee_salary_period(employee, start_date, end_date):
             'employee_id': employee.id,
             'employee_name': employee.full_name,
             'fingerprint_id': employee.fingerprint_id,
+            **_currency_fields(employee),
             'position': employee.job_title.title_name if employee.job_title else (
                 employee.profession.name if employee.profession else 'غير محدد'
             ),
@@ -1264,6 +1317,7 @@ def create_basic_result_period(employee, basic_salary, allowances, additions, de
         'employee_id': employee.id,
         'employee_name': employee.full_name,
         'fingerprint_id': employee.fingerprint_id,
+        **_currency_fields(employee),
         'position': employee.job_title.title_name if employee.job_title else 'غير محدد',
         'basic_salary': str(basic_salary),
         'allowances': str(allowances),
@@ -1909,7 +1963,7 @@ PAYSLIP_HTML_TEMPLATE = """
             <thead>
                 <tr>
                     <th>البند</th>
-                    <th>المبلغ (ل.س)</th>
+                    <th>المبلغ ({{ currency_symbol }})</th>
                     <th>ملاحظات</th>
                 </tr>
             </thead>
@@ -2171,6 +2225,7 @@ def generate_payslip_html(user, employee_id):
         breakdown_details = get_breakdown_details(salary_result, system_type)
         
         context = {
+            'currency_symbol': salary_result.get('currency_symbol') or currency_service.symbol(currency_service.employee_currency(employee)),
             'employee_name': employee.full_name,
             'employee_id': employee.id,
             'fingerprint_id': employee.fingerprint_id or '-',
@@ -2321,6 +2376,7 @@ def generate_batch_payslips_html(user):
                 breakdown_details = get_breakdown_details(salary_result, system_type)
                 
                 context = {
+                    'currency_symbol': salary_result.get('currency_symbol') or currency_service.symbol(currency_service.employee_currency(employee)),
                     'employee_name': employee.full_name,
                     'employee_id': employee.id,
                     'fingerprint_id': employee.fingerprint_id or '-',

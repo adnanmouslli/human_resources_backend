@@ -1,4 +1,5 @@
 from app import db
+from app.services import currency_service
 from app.models import Penalty, Employee
 from app.models.user import User
 from app.services.employee_notifications import notify_penalty_added
@@ -66,6 +67,7 @@ class PenaltyController:
                     'employee': {
                         'id': penalty.employee.id,
                         'name': penalty.employee.full_name,
+                        'currency': currency_service.employee_currency(penalty.employee)
                     },
                     'amount': str(penalty.amount),
                     'document_number': penalty.document_number,
@@ -150,6 +152,7 @@ class PenaltyController:
                     'employee': {
                         'id': employee.id,
                         'name': employee.full_name,
+                        'currency': currency_service.employee_currency(employee)
                     },
                     'amount': str(penalty.amount),
                     'document_number': penalty.document_number,

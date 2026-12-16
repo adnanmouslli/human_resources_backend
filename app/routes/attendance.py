@@ -2,6 +2,7 @@ from datetime import datetime, time, timedelta
 from flask import Blueprint, json, request, jsonify
 from sqlalchemy import func ,cast, Date
 from app import db
+from app.services import currency_service
 from app.models import Attendance, Employee, Shift
 from app.models.holiday import Holiday
 from app.models.user import User
@@ -2389,6 +2390,7 @@ def get_raw_attendances(current_user):
                     'fingerprint_id': employee.fingerprint_id,
                     'employee_type': employee.employee_type,
                     'work_system': employee.work_system,
+                    'currency': currency_service.employee_currency(employee),
                     'position': employee.position,
                     'branch_name': employee.branch.name if employee.branch else None,
                     'department_name': employee.department.name if employee.department else None,
@@ -2953,6 +2955,7 @@ def format_attendance_summary(employee, date_str, check_in_time, check_in_status
         'position': employee.position,
         'profession_id': employee.profession_id,
         'salary': float(employee.salary) if employee.salary else 0,
+        'currency': currency_service.employee_currency(employee),
         'advancePercentage': float(employee.advancePercentage) if employee.advancePercentage else None,
         'certificates': employee.certificates,
         'date_of_birth': employee.date_of_birth.isoformat() if employee.date_of_birth else None,
@@ -4375,6 +4378,7 @@ def format_attendance_summary_updated(employee, date_str, check_in_time, check_i
     'position': employee.position,
     'profession_id': employee.profession_id,
     'salary': float(employee.salary) if employee.salary else 0,
+    'currency': currency_service.employee_currency(employee),
     'advancePercentage': float(employee.advancePercentage) if employee.advancePercentage else None,
     'certificates': employee.certificates,
     'date_of_birth': employee.date_of_birth.isoformat() if employee.date_of_birth else None,

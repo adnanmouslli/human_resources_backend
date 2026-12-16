@@ -75,7 +75,7 @@ nginx (على السيرفر نفسه)
 | jana | jana.almohtaseb-hr.com | 31003 | hr_1 / hr_jana | **إنتاج**. عبر الدومين فقط (أُغلقت منافذ IP:3000 و IP:4000 في 2026-11-25) |
 | mm | mm.almohtaseb-hr.com | 31001 | hr_mm / hr_mm | أُنشئ بـ `hr new`؛ قاعدة `Arabic_CI_AS` |
 | tayb | tayb.almohtaseb-hr.com | 31002 | hr_tayb / hr_tayb | أُنشئ بـ `hr new` في 2026-12-16 (مكان askf المحذوف)؛ قاعدة `Arabic_CI_AS`؛ أدمن `tayb` |
-| sdi | sdi.almohtaseb-hr.com | 31004 | hr_sdi / hr_sdi | أُعيد إنشاؤه بـ `hr new` في 2026-12-12؛ قاعدة `Arabic_CI_AS`؛ الأدمن `sdi` (كلمة السر في `clients/sdi/admin-initial-password`) |
+| sdi | sdi.almohtaseb-hr.com | 31004 | hr_sdi / hr_sdi | أُعيد إنشاؤه بـ `hr new` في 2026-12-12؛ قاعدة `Arabic_CI_AS`؛ الأدمن `sdi` (كلمة السر في `clients/sdi/admin-initial-password`)؛ العملات: ليرة سورية (افتراضية) + دولار |
 
 ### المراقبة والتنبيهات
 - **Uptime Kuma** (`ops/monitor/compose.yml`، حاوية `uptime-kuma` على `127.0.0.1:3901`، بياناته `/srv/monitor/uptime-kuma`)،
@@ -116,6 +116,9 @@ nginx (على السيرفر نفسه)
 - **الواجهة:** `environment.ts` كما هو للتطوير (⚠️ يشير حالياً إلى jana الإنتاج). بناء الزبائن يستخدم
   `--configuration production,saas` الذي يستبدل `api-target.ts` بـ `api-target.saas.ts` (`/api`).
 - **لا تعدّل أي ملف متتبَّع في git على السيرفر يدوياً**: التعديل في git ثم نشر.
+- **العملات لكل زبون:** في `config.py` للزبون `CURRENCIES = ['SYP', 'USD']` و `DEFAULT_CURRENCY = 'SYP'`
+  (بلا إعداد = جنيه مصري فقط). كل موظف له عملة واحدة (`employees.currency`، فارغ = الافتراضية)، ومجاميع الرواتب منفصلة لكل عملة.
+  لا تُغيَّر عملة موظف له سلف/مكافآت/جزاءات/بدلات (409). تغيير الإعداد يحتاج إعادة تشغيل الزبون فقط.
 
 ## 4. النشر (Deploy)
 
@@ -220,6 +223,13 @@ git push origin production                     # يُنصح (السكربت يح
 | مفتوح بعد | endpoints البصمة بلا مصادقة، GitHub token على السيرفر — انظر المهام |
 
 ## 9. سجل التغييرات
+
+### 2026-12-16 (عملات متعددة لكل زبون)
+- ميزة العملات: `currency_service` + `GET /api/settings/currencies` + عمود `employees.currency` (يُضاف تلقائياً، NULL)،
+  الرواتب و PDF والإشعارات والواجهة تعرض عملة الموظف، والمجاميع لكل عملة. أُزيل "جنيه" الثابت من الواجهة.
+- قبل النشر: نسخة jana مُتحقَّق منها في `/root/archive/jana-pre-currency-20261216-2123/`. jana و mm و tayb بلا إعداد = جنيه كما كانت.
+- sdi: `CURRENCIES = ['SYP', 'USD']`، `DEFAULT_CURRENCY = 'SYP'`.
+- متبقٍّ: تطبيق الموبايل ما زال يعرض "ج.م" ثابتة.
 
 ### 2026-12-16 (backend `13dea7d`)
 - **إصلاح 500 في jana:** جدول `employee_day_allowances` (بدلات اليوم، `ea0ae69` في 2026-11-16) لم يُنشأ في قاعدة jana القديمة

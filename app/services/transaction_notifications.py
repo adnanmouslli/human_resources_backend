@@ -36,7 +36,9 @@ def _summary(transaction) -> str:
     if t in ('advance', 'reward', 'penalty') and d.get('amount') is not None:
         amount = float(d['amount'])
         amount_str = f'{amount:.0f}' if amount == int(amount) else f'{amount:.2f}'
-        return f'بقيمة {amount_str} ج.م'
+        from app.services import currency_service
+        code = currency_service.employee_currency(getattr(transaction, 'employee', None))
+        return f'بقيمة {amount_str} {currency_service.symbol(code)}'
     if t == 'hourly_leave':
         return f'لمدة {d.get("hours")} ساعة بتاريخ {d.get("leave_date")}'
     if t == 'daily_leave':

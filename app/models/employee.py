@@ -22,6 +22,9 @@ class Employee(db.Model):
 
     position = db.Column(db.Integer, db.ForeignKey('job_titles.id'), nullable=True)  # ربط مع جدول المسمى الوظيفي
     salary = db.Column(db.Numeric(10, 2), default=0)  # المرتب
+    # عملة الموظف (SYP/USD/EGP...): كل مبالغه (الراتب، البدلات، السلف، المكافآت، الجزاءات) بها.
+    # فارغ = عملة الزبون الافتراضية (DEFAULT_CURRENCY). استخدم currency_service.employee_currency()
+    currency = db.Column(db.String(3), nullable=True)
     advancePercentage = db.Column(db.Numeric(5, 2), nullable=True)  # حقل نسبة السلفة
     # إعدادات حد السلف: نسبة أو قيمة ثابتة، بفترة يومية/أسبوعية/شهرية
     advance_limit_mode = db.Column(db.String(20), nullable=False, default='percentage', server_default='percentage')

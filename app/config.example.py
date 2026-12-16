@@ -35,3 +35,9 @@ class Config:
     ADMS_ALLOWED_SERIALS = []
     # مثال askf:
     # ADMS_ALLOWED_SERIALS = ['UFS2253400795', 'UFS2253400796']
+
+    # العملات (app/services/currency_service.py): المسموحة لهذا الزبون + الافتراضية.
+    # كل موظف عملته واحدة منها (فارغ = الافتراضية)، ومجاميع الرواتب منفصلة لكل عملة.
+    # الرموز المتاحة: EGP, SYP, USD, SAR, EUR, TRY. مثال sdi: ['SYP', 'USD'] و 'SYP'
+    CURRENCIES = ['EGP']
+    DEFAULT_CURRENCY = 'EGP'

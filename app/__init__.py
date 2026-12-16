@@ -90,6 +90,7 @@ def create_app():
     from app.routes.backup import backup_bp
     from app.routes.adms import adms_bp
     from app.routes.employee_transfer import employee_transfer_bp
+    from app.routes.currency import currency_bp
 
     app.register_blueprint(auth_routes)
     app.register_blueprint(employee_bp)
@@ -121,6 +122,7 @@ def create_app():
     app.register_blueprint(recruitment_lock_bp)
     app.register_blueprint(backup_bp)
     app.register_blueprint(employee_transfer_bp)
+    app.register_blueprint(currency_bp)
 
     app.config['UPLOAD_FOLDER'] = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'uploads')
     app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
@@ -192,6 +194,20 @@ def create_app():
                             app.logger.info(f'{table}: أُضيف عمود {col}')
         except Exception as e:
             app.logger.warning(f'employees: تعذر إضافة أعمدة employee_code/advance_number: {e}')
+
+        # الموظفين: عملة الراتب (رمز ISO مثل SYP/USD؛ فارغ = عملة الزبون الافتراضية) — آمن للتكرار
+        try:
+            from sqlalchemy import inspect, text
+            table = 'employees'
+            inspector = inspect(db.engine)
+            if inspector.has_table(table):
+                cols = {c['name'] for c in inspector.get_columns(table)}
+                if 'currency' not in cols:
+                    with db.engine.begin() as conn:
+                        conn.execute(text(f"ALTER TABLE {table} ADD currency VARCHAR(3) NULL"))
+                    app.logger.info(f'{table}: أُضيف عمود currency')
+        except Exception as e:
+            app.logger.warning(f'employees: تعذر إضافة عمود currency: {e}')
 
         # الموظفين: إعدادات حد السلف (نسبة/ثابت + فترة) — آمن للتكرار
         try:

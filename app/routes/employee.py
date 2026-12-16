@@ -10,6 +10,7 @@ from app.models.department import Department
 
 from app.utils import token_required, super_admin_required
 from app.services.user_account_service import ensure_employee_user_account
+from app.services import currency_service
 from app.services.advance_limit_service import (
     employee_limit_fields_payload,
     normalize_limit_fields_from_data,
@@ -46,6 +47,28 @@ def _can_manage_employee(user, employee):
         return False
     accessible_ids = {e.id for e in user.get_accessible_employees(include_inactive=True)}
     return employee.id in accessible_ids
+
+
+def _parse_currency(data):
+    """(رمز العملة أو None, رسالة خطأ أو None) من data['currency']؛ فارغ = الافتراضية."""
+    raw = data.get('currency')
+    if raw is None or str(raw).strip() == '':
+        return None, None
+    code = currency_service.normalize(raw)
+    if not code:
+        allowed = '، '.join(currency_service.client_currency_codes())
+        return None, f'العملة {raw} غير مسموحة. المسموح: {allowed}'
+    return code, None
+
+
+def _has_financial_records(employee):
+    """هل للموظف مبالغ مسجلة بعملته؟ (تغيير العملة بعدها يجعل السجلات القديمة بعملة خاطئة)"""
+    from app.models import Reward, Penalty
+    from app.models.employee_extras import EmployeeDayAllowance, EmployeeSalaryComponent
+    for model in (Advance, Reward, Penalty, EmployeeDayAllowance, EmployeeSalaryComponent):
+        if model.query.filter_by(employee_id=employee.id).first() is not None:
+            return True
+    return False
 
 
 def _manager_scope_ids(user):
@@ -697,6 +720,10 @@ def create_employee(user_id):
         shift_id = process_integer(data.get('shift_id'))
         profession_id = process_integer(data.get('profession')) if data['employee_type'] == 'temporary' else None
 
+        currency_code, currency_error = _parse_currency(data)
+        if currency_error:
+            return jsonify({'message': currency_error}), 400
+
         employee = Employee(
             fingerprint_id=(data.get('fingerprint_id') or None),
             employee_code=_clean_optional_code(data.get('employee_code')),
@@ -706,6 +733,7 @@ def create_employee(user_id):
             position=data.get('position') if data['employee_type'] == 'permanent' else None,
             profession_id=profession_id,
             salary=salary_value,
+            currency=currency_code,
             advancePercentage=limit_fields.get('advancePercentage', advance_percentage),
             advance_limit_mode=limit_fields.get('advance_limit_mode', 'percentage'),
             advance_fixed_limit=limit_fields.get('advance_fixed_limit'),
@@ -758,6 +786,7 @@ def create_employee(user_id):
             'advance_number': employee.advance_number,
             'full_name': employee.full_name,
             'position': employee.position,
+            'currency': currency_service.employee_currency(employee),
             'certificates': employee.certificates,
             'branch_id': employee.branch_id,
             'department_id': employee.department_id,
@@ -839,6 +868,7 @@ def get_all_employees(user):
             'position': job_title_name,
             'profession': profession_name,
             'salary': float(emp.salary) if emp.salary else 0,
+            'currency': currency_service.employee_currency(emp),
             'allowances': float(emp.allowances) if emp.allowances else 0,
             'insurance_deduction': float(emp.insurance_deduction) if emp.insurance_deduction else 0,
             'insurance_start_date': emp.insurance_start_date.isoformat() if emp.insurance_start_date else None,
@@ -935,6 +965,7 @@ def get_employee(user_id, id):
         'full_name': employee.full_name,
         'position': employee.job_title.title_name if employee.job_title else None,
         'salary': float(employee.salary),
+        'currency': currency_service.employee_currency(employee),
         'allowances': float(employee.allowances) if employee.allowances else 0,
         'insurance_deduction': float(employee.insurance_deduction) if employee.insurance_deduction else 0,
         **_advance_limit_payload(employee),
@@ -1053,6 +1084,16 @@ def update_employee(user_id, id):
         if 'advance_number' in data:
             employee.advance_number = _clean_optional_code(data['advance_number'])
 
+        if 'currency' in data:
+            new_currency, currency_error = _parse_currency(data)
+            if currency_error:
+                return jsonify({'message': currency_error}), 400
+            if (new_currency or currency_service.default_currency()) != currency_service.employee_currency(employee):
+                if _has_financial_records(employee):
+                    return jsonify({'message': 'لا يمكن تغيير عملة موظف له سلف أو مكافآت أو جزاءات أو بدلات مسجلة: '
+                                               'المبالغ المسجلة ستُقرأ بالعملة الجديدة خطأً'}), 409
+            employee.currency = new_currency
+
         if 'full_name' in data:
             employee.full_name = data['full_name']
         
@@ -1146,6 +1187,7 @@ def update_employee(user_id, id):
                 'employee_type': employee.employee_type,
                 'position': employee.position,
                 'salary': float(employee.salary) if employee.salary else 0,
+                'currency': currency_service.employee_currency(employee),
                 'allowances': float(employee.allowances) if employee.allowances else 0,
                 **_advance_limit_payload(employee),
                 'overtime_multiplier': float(employee.overtime_multiplier) if employee.overtime_multiplier is not None else 1.5,
@@ -1399,6 +1441,7 @@ def classify_employees(current_user):
             'position': job_title_name,
             'profession': profession_name,
             'salary': float(emp.salary) if emp.salary else 0,
+            'currency': currency_service.employee_currency(emp),
             'allowances': float(emp.allowances) if emp.allowances else 0,
             'insurance_deduction': float(emp.insurance_deduction) if emp.insurance_deduction else 0,
             'insurance_start_date': emp.insurance_start_date.isoformat() if emp.insurance_start_date else None,
@@ -1653,6 +1696,7 @@ def export_employees(user):
                 'المهنة': profession_name or '',
                 'الشهادة': emp.certificates or '',
                 'الراتب الأساسي': float(emp.salary) if emp.salary else 0,
+                'العملة': currency_service.employee_currency(emp),
                 'نسبة السلفة': float(emp.advancePercentage) if emp.advancePercentage else 0,
                 'تاريخ الميلاد': emp.date_of_birth.strftime('%Y-%m-%d') if emp.date_of_birth else '',
                 'مكان الميلاد': emp.place_of_birth or '',
@@ -1985,6 +2029,7 @@ def import_employee_updates(user_id):
                             position=job_title_id,
                             profession_id=profession_id,
                             salary=safe_float_convert(row.get('الراتب الأساسي'), 0),
+                            currency=currency_service.normalize(row.get('العملة')) if pd.notna(row.get('العملة')) else None,
                             advancePercentage=safe_float_convert(row.get('نسبة السلفة'), 0),
                             work_system=str(row.get('نظام العمل', '')).strip() if pd.notna(row.get('نظام العمل')) else None,
                             date_of_birth=safe_date_convert(row.get('تاريخ الميلاد')),
@@ -2168,6 +2213,20 @@ def import_employee_updates(user_id):
                             setattr(employee, db_field, new_value)
                             changes.append(f"{excel_col}: {old_value} → {new_value}")
                 
+                # تحديث العملة (مالي: للمدير العام فقط، ويُرفض لموظف له مبالغ مسجلة)
+                if 'العملة' in row and pd.notna(row['العملة']) and str(row['العملة']).strip() and can_modify_financial:
+                    new_code = currency_service.normalize(row['العملة'])
+                    old_code = currency_service.employee_currency(employee)
+                    if not new_code:
+                        errors.append(f"الصف {index + 2}: العملة '{row['العملة']}' غير مسموحة "
+                                      f"(المسموح: {'، '.join(currency_service.client_currency_codes())})")
+                    elif new_code != old_code:
+                        if _has_financial_records(employee):
+                            errors.append(f"الصف {index + 2}: لم تُغيَّر عملة {employee.full_name} لأن له سلفاً أو مكافآت أو جزاءات أو بدلات مسجلة")
+                        else:
+                            employee.currency = new_code
+                            changes.append(f"العملة: {old_code} → {new_code}")
+
                 # تحديث معرف الوردية
                 if 'معرف الوردية' in row:
                     new_shift_id = safe_int_convert(row['معرف الوردية'])

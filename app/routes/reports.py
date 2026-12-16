@@ -18,6 +18,7 @@ from app.models import Attendance, Employee, Shift, JobTitle, Profession
 from app.models.user import User
 from app.routes.payroll import calculate_employee_salary_period
 from app.utils import token_required
+from app.services import currency_service
 from reportlab.lib.colors import HexColor
 # استيراد دوال حساب الراتب
 from app.routes.payroll import calculate_employee_salary_period
@@ -1205,6 +1206,7 @@ def create_company_header(story, styles):
 
 def create_employee_info_section(employee, period_info, styles):
     """إنشاء قسم معلومات الموظف"""
+    sym = currency_service.symbol(currency_service.employee_currency(employee))
     heading_style = create_arabic_paragraph_style(styles['Heading3'], font_size=12, bold=True)
     heading_style.textColor = HexColor('#059669')
     heading_style.spaceAfter = 10
@@ -1227,14 +1229,14 @@ def create_employee_info_section(employee, period_info, styles):
     # إضافة معلومات إضافية حسب نوع النظام
     if employee.job_title:
         if hasattr(employee, 'salary') and employee.salary:
-            employee_data.append([process_arabic_text('الراتب الشهري:'), f"{employee.salary:,.0f} ل.س"])
+            employee_data.append([process_arabic_text('الراتب الشهري:'), f"{employee.salary:,.0f} {sym}"])
         if hasattr(employee, 'allowances') and employee.allowances:
-            employee_data.append([process_arabic_text('البدلات الشهرية:'), f"{employee.allowances:,.0f} ل.س"])
+            employee_data.append([process_arabic_text('البدلات الشهرية:'), f"{employee.allowances:,.0f} {sym}"])
     elif employee.profession:
         if hasattr(employee.profession, 'hourly_rate') and employee.profession.hourly_rate:
-            employee_data.append([process_arabic_text('أجر الساعة:'), f"{employee.profession.hourly_rate:,.0f} ل.س"])
+            employee_data.append([process_arabic_text('أجر الساعة:'), f"{employee.profession.hourly_rate:,.0f} {sym}"])
         if hasattr(employee.profession, 'daily_rate') and employee.profession.daily_rate:
-            employee_data.append([process_arabic_text('أجر اليوم:'), f"{employee.profession.daily_rate:,.0f} ل.س"])
+            employee_data.append([process_arabic_text('أجر اليوم:'), f"{employee.profession.daily_rate:,.0f} {sym}"])
     
     employee_table = Table(employee_data, colWidths=[3*cm, 6*cm])
     employee_table.setStyle(create_arabic_table_style(employee_data))
@@ -1250,6 +1252,7 @@ def create_employee_info_section(employee, period_info, styles):
 
 def create_salary_breakdown_section(salary_result, styles):
     """إنشاء قسم تفصيل الراتب"""
+    sym = salary_result.get('currency_symbol') or currency_service.symbol(currency_service.default_currency())
     heading_style = create_arabic_paragraph_style(styles['Heading3'], font_size=12, bold=True)
     heading_style.textColor = HexColor('#dc2626')
     heading_style.spaceAfter = 10
@@ -1258,7 +1261,7 @@ def create_salary_breakdown_section(salary_result, styles):
     
     # الجدول الرئيسي لتفصيل الراتب
     salary_data = [
-        [process_arabic_text('البند'), process_arabic_text('المبلغ (ل.س)'), process_arabic_text('النوع')]
+        [process_arabic_text('البند'), process_arabic_text(f'المبلغ ({sym})'), process_arabic_text('النوع')]
     ]
     
     # الراتب الأساسي
@@ -1344,7 +1347,9 @@ def create_system_details_section(salary_result, styles):
     heading_style.spaceAfter = 10
     
     system_type = salary_result.get('system_type', 'none')
-    system_details = salary_result['system_details']
+    # رمز عملة الموظف لتفاصيل النظام (نسخة، لا نعدّل نتيجة الحساب)
+    system_details = dict(salary_result['system_details'],
+                          _currency_symbol=salary_result.get('currency_symbol'))
     
     sections = []
     
@@ -1372,6 +1377,7 @@ def create_system_details_section(salary_result, styles):
 
 def create_monthly_system_details(details, styles):
     """إنشاء تفاصيل النظام الشهري"""
+    sym = details.get('_currency_symbol') or currency_service.symbol(currency_service.default_currency())
     sections = []
     
     # ملخص الحضور
@@ -1399,7 +1405,7 @@ def create_monthly_system_details(details, styles):
                 value = days_count * (daily_rate * 2)
             else:
                 value = 0
-            attendance_data[i][2] = f"{value:,.0f} ل.س" if value > 0 else "-"
+            attendance_data[i][2] = f"{value:,.0f} {sym}" if value > 0 else "-"
     
     attendance_table = Table(attendance_data, colWidths=[4*cm, 2.5*cm, 2.5*cm])
     attendance_table.setStyle(create_arabic_table_style(attendance_data))
@@ -1416,13 +1422,14 @@ def create_monthly_system_details(details, styles):
 
 def create_production_system_details(details, styles):
     """إنشاء تفاصيل نظام الإنتاج"""
+    sym = details.get('_currency_symbol') or currency_service.symbol(currency_service.default_currency())
     sections = []
     
     # ملخص الإنتاج
     production_summary = [
         [process_arabic_text('البيان'), process_arabic_text('القيمة')],
         [process_arabic_text('إجمالي القطع'), str(details.get('total_pieces', 0))],
-        [process_arabic_text('إجمالي القيمة'), f"{float(details.get('total_value', 0)):,.0f} ل.س"],
+        [process_arabic_text('إجمالي القيمة'), f"{float(details.get('total_value', 0)):,.0f} {sym}"],
         [process_arabic_text('أيام الإنتاج'), str(len(details.get('daily_production', {})))]
     ]
     
@@ -1452,7 +1459,7 @@ def create_production_system_details(details, styles):
                 quality_data.append([
                     process_arabic_text(f"{grade} - {grade_names[grade]}"),
                     str(quality_summary[grade]['count']),
-                    f"{float(quality_summary[grade]['value']):,.0f} ل.س"
+                    f"{float(quality_summary[grade]['value']):,.0f} {sym}"
                 ])
         
         if len(quality_data) > 1:
@@ -1471,6 +1478,7 @@ def create_production_system_details(details, styles):
 
 def create_shift_system_details(details, styles):
     """إنشاء تفاصيل نظام الورديات"""
+    sym = details.get('_currency_symbol') or currency_service.symbol(currency_service.default_currency())
     sections = []
     
     # ملخص الورديات
@@ -1486,9 +1494,9 @@ def create_shift_system_details(details, styles):
     # إضافة القيم المالية إذا وجدت
     if 'overtime_value' in details:
         shift_summary.extend([
-            [process_arabic_text('قيمة الساعات الإضافية'), f"{float(details['overtime_value']):,.0f} ل.س"],
-            [process_arabic_text('خصم التأخير'), f"{float(details.get('delay_deductions', 0)):,.0f} ل.س"],
-            [process_arabic_text('خصم الاستراحة'), f"{float(details.get('break_deductions', 0)):,.0f} ل.س"]
+            [process_arabic_text('قيمة الساعات الإضافية'), f"{float(details['overtime_value']):,.0f} {sym}"],
+            [process_arabic_text('خصم التأخير'), f"{float(details.get('delay_deductions', 0)):,.0f} {sym}"],
+            [process_arabic_text('خصم الاستراحة'), f"{float(details.get('break_deductions', 0)):,.0f} {sym}"]
         ])
     
     shift_table = Table(shift_summary, colWidths=[4*cm, 3*cm])
@@ -1507,6 +1515,7 @@ def create_shift_system_details(details, styles):
 
 def create_hourly_system_details(details, styles):
     """إنشاء تفاصيل النظام الساعي"""
+    sym = details.get('_currency_symbol') or currency_service.symbol(currency_service.default_currency())
     sections = []
     
     # ملخص النظام الساعي
@@ -1514,10 +1523,10 @@ def create_hourly_system_details(details, styles):
         [process_arabic_text('البيان'), process_arabic_text('القيمة')],
         [process_arabic_text('أيام العمل'), str(details.get('total_days', 0))],
         [process_arabic_text('إجمالي الساعات'), details.get('total_hours', '0')],
-        [process_arabic_text('أجر الساعة'), f"{float(details.get('hourly_rate', 0)):,.0f} ل.س"],
-        [process_arabic_text('أجر اليوم'), f"{float(details.get('daily_rate', 0)):,.0f} ل.س"],
-        [process_arabic_text('المبلغ حسب الساعات'), f"{float(details.get('total_amount_by_hours', 0)):,.0f} ل.س"],
-        [process_arabic_text('المبلغ حسب الأيام'), f"{float(details.get('total_amount_by_days', 0)):,.0f} ل.س"]
+        [process_arabic_text('أجر الساعة'), f"{float(details.get('hourly_rate', 0)):,.0f} {sym}"],
+        [process_arabic_text('أجر اليوم'), f"{float(details.get('daily_rate', 0)):,.0f} {sym}"],
+        [process_arabic_text('المبلغ حسب الساعات'), f"{float(details.get('total_amount_by_hours', 0)):,.0f} {sym}"],
+        [process_arabic_text('المبلغ حسب الأيام'), f"{float(details.get('total_amount_by_days', 0)):,.0f} {sym}"]
     ]
     
     hourly_table = Table(hourly_summary, colWidths=[4*cm, 3*cm])
@@ -1536,6 +1545,7 @@ def create_hourly_system_details(details, styles):
 
 def create_advances_section(salary_result, styles):
     """إنشاء قسم السلف"""
+    sym = salary_result.get('currency_symbol') or currency_service.symbol(currency_service.default_currency())
     if 'advances' not in salary_result or not salary_result['advances']:
         return []
     
@@ -1555,7 +1565,7 @@ def create_advances_section(salary_result, styles):
         total_advances += amount
         advances_data.append([
             advance['date'],
-            f"{amount:,.0f} ل.س",
+            f"{amount:,.0f} {sym}",
             advance.get('document_number', '-'),
             process_arabic_text(advance.get('notes', '-'))
         ])
@@ -1563,7 +1573,7 @@ def create_advances_section(salary_result, styles):
     # إضافة صف الإجمالي
     advances_data.append([
         process_arabic_text('الإجمالي'),
-        f"{total_advances:,.0f} ل.س",
+        f"{total_advances:,.0f} {sym}",
         process_arabic_text(''),
         process_arabic_text('')
     ])

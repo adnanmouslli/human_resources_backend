@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify
 from datetime import datetime
 from app import db
+from app.services import currency_service
 from app.models import Advance, Employee
 from app.models.user import User
 from app.utils import token_required
@@ -59,7 +60,8 @@ def create_advance(user_id):
         'notes': advance.notes,
         'employee': { 
             'id': employee.id,
-            'full_name': employee.full_name
+            'full_name': employee.full_name,
+            'currency': currency_service.employee_currency(employee)
         }
     }), 201
 
@@ -237,6 +239,7 @@ def get_all_advances(user):
             'employee': {
                 'id': adv.employee.id,
                 'name': adv.employee.full_name,
+                'currency': currency_service.employee_currency(adv.employee)
             },
             'amount': str(adv.amount),
             'document_number': adv.document_number,
@@ -319,7 +322,8 @@ def update_advance(user_id, id):
         'notes': advance.notes,
         'employee': {
             'id': employee.id,
-            'name': employee.full_name
+            'name': employee.full_name,
+            'currency': currency_service.employee_currency(employee)
         }
     }), 200
 

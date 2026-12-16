@@ -1,5 +1,6 @@
 from flask import jsonify, request
 from app import db
+from app.services import currency_service
 from app.models import Reward, Employee
 from app.models.user import User
 from app.services.employee_notifications import notify_reward_added
@@ -62,6 +63,7 @@ class RewardController:
                   'employee': {
                       'id': reward.employee.id,
                       'name': reward.employee.full_name,
+                      'currency': currency_service.employee_currency(reward.employee)
                   },
                   'amount': str(reward.amount),
                   'document_number': reward.document_number,
@@ -144,6 +146,7 @@ class RewardController:
                     'employee': {
                         'id': employee.id,
                         'name': employee.full_name,
+                        'currency': currency_service.employee_currency(employee)
                     },
                     'amount': str(reward.amount),
                     'document_number': reward.document_number,

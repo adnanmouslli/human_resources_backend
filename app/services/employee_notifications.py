@@ -60,11 +60,18 @@ def notify_employee(
 
 # ─────────────────────────── السلف / المكافآت / الجزاءات ───────────────────────────
 
+def _symbol_of(employee_id):
+    """رمز عملة الموظف (ج.م / ل.س / $ ...)."""
+    from app.models.employee import Employee
+    from app.services import currency_service
+    return currency_service.symbol(currency_service.employee_currency(Employee.query.get(employee_id)))
+
+
 def notify_advance_added(advance, sender_id=None):
     notify_employee(
         advance.employee_id,
         'تمت إضافة سلفة لك',
-        f'تم تسجيل سلفة لك بقيمة {_fmt_amount(advance.amount)} ج.م.',
+        f'تم تسجيل سلفة لك بقيمة {_fmt_amount(advance.amount)} {_symbol_of(advance.employee_id)}.',
         NotificationType.ADVANCE.value,
         entity_type='advance', entity_id=advance.id, sender_id=sender_id,
     )
@@ -74,7 +81,7 @@ def notify_reward_added(reward, sender_id=None):
     notify_employee(
         reward.employee_id,
         'مكافأة جديدة',
-        f'تمت إضافة مكافأة لك بقيمة {_fmt_amount(reward.amount)} ج.م.',
+        f'تمت إضافة مكافأة لك بقيمة {_fmt_amount(reward.amount)} {_symbol_of(reward.employee_id)}.',
         NotificationType.REWARD.value,
         entity_type='reward', entity_id=reward.id, sender_id=sender_id,
     )
@@ -85,7 +92,7 @@ def notify_penalty_added(penalty, sender_id=None):
     notify_employee(
         penalty.employee_id,
         'تم تسجيل جزاء',
-        f'تم تسجيل جزاء عليك بقيمة {_fmt_amount(penalty.amount)} ج.م.{notes}',
+        f'تم تسجيل جزاء عليك بقيمة {_fmt_amount(penalty.amount)} {_symbol_of(penalty.employee_id)}.{notes}',
         NotificationType.PENALTY.value,
         entity_type='penalty', entity_id=penalty.id, sender_id=sender_id,
         priority=NotificationPriority.HIGH.value,

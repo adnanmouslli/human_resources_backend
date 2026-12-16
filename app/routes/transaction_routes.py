@@ -2,6 +2,7 @@
 
 from flask import Blueprint, request, jsonify
 from app import db
+from app.services import currency_service
 from app.utils import token_required
 from app.models.transaction import Transaction, TransactionApproval
 from app.models.user import User
@@ -160,6 +161,7 @@ def create_transaction(user):
             
             details = {
                 'amount': float(data['amount']),
+                'currency': currency_service.employee_currency(employee),
                 'document_number': data['document_number'],
                 'date': advance_date,
                 'notes': data.get('notes')
@@ -173,6 +175,7 @@ def create_transaction(user):
             
             details = {
                 'amount': float(data['amount']),
+                'currency': currency_service.employee_currency(employee),
                 'document_number': data['document_number'],
                 'date': data.get('date', str(date.today())),
                 'notes': data.get('notes')
@@ -186,6 +189,7 @@ def create_transaction(user):
             
             details = {
                 'amount': float(data['amount']),
+                'currency': currency_service.employee_currency(employee),
                 'document_number': data['document_number'],
                 'date': data.get('date', str(date.today())),
                 'notes': data.get('notes')
