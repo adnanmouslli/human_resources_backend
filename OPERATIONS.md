@@ -221,6 +221,14 @@ git push origin production                     # يُنصح (السكربت يح
 
 ## 9. سجل التغييرات
 
+### 2026-12-16 (backend `13dea7d`)
+- **إصلاح 500 في jana:** جدول `employee_day_allowances` (بدلات اليوم، `ea0ae69` في 2026-11-16) لم يُنشأ في قاعدة jana القديمة
+  (`db.create_all()` يعمل للقواعد الجديدة فقط)، فكان `GET /api/employees/<id>/day-allowances` وخطوة بدلات اليوم في الرواتب يفشلان.
+  `create_app()` ينشئه الآن إن لم يوجد. مقارنة مخطط hr_1 مع hr_tayb: لا جداول ولا أعمدة ناقصة غيره.
+- حُذفت مراقبات Kuma `jana: legacy IP:3000/4000` (المنافذ مغلقة منذ 2026-11-25) وأُزيلت من `setup_kuma.py`.
+- فحص المراقبة: كل دخول SSH خلال 30 يوماً بمفتاح `adnanmouslli7` من عناوين VPN متغيرة (لا اختراق). على السيرفر مشروع غير موثّق
+  `dyeops-demo` (`/root/dyeops-demo`) منفذه 48217 مفتوح للإنترنت؛ مفتاح `yazanmouslli6` لم يُستخدم منذ 30 يوماً؛ منطقة السيرفر `Europe/Berlin` (النسخ الاحتياطي بـ `CRON_TZ=Africa/Cairo`).
+
 ### 2026-12-16
 - **حذف الزبون askf** (بطلب صاحب المشروع). كان فيه 226 موظف و 2475 سجل دوام. الأرشيف `/root/archive/askf-20261216/`:
   `hr_2-final.bak` (CHECKSUM + VERIFYONLY ناجح)، مجلد الزبون مع uploads و config.py، موقع nginx، أسراره، ونسخ التطبيق.
