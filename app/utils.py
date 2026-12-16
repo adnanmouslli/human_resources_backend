@@ -102,6 +102,16 @@ def token_required(f):
 
     return decorated
 
+def super_admin_required(f):
+    """يُوضع تحت token_required: يسمح فقط للمدير العام (super_admin أو dev)."""
+    @wraps(f)
+    def decorated_function(user, *args, **kwargs):
+        if not user.is_super_admin():
+            return jsonify({'message': 'هذه العملية متاحة للمدير العام فقط'}), 403
+        return f(user, *args, **kwargs)
+    return decorated_function
+
+
 def permission_required(action, resource):
     def decorator(f):
         @wraps(f)

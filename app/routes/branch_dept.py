@@ -6,7 +6,7 @@ from app.models import Branch, Department, BranchDepartment, Employee, User, Job
 from app.models.transaction import TransactionApproval
 from app.models.transaction_history import TransactionHistory
 from app.models.user import UserBranchHead, UserDepartmentHead
-from app.utils import token_required
+from app.utils import token_required, super_admin_required
 from app.services.user_account_service import ensure_employee_user_account
 
 from sqlalchemy import or_, and_, not_, func
@@ -16,12 +16,32 @@ import re
 # إنشاء كائن Blueprint للفروع والأقسام
 branch_dept_bp = Blueprint('branch_dept', __name__)
 
+
+def _can_view_department(user, dept_id):
+    """من يرى كل الموظفين، أو رئيس/نائب يدير هذا القسم."""
+    if user.can_view_all():
+        return True
+    if user.is_department_head() or user.is_department_deputy():
+        return user.manages_department(dept_id)
+    return False
+
+
+def _can_view_branch(user, branch_id):
+    """من يرى كل الموظفين، أو رئيس/نائب يدير هذا الفرع."""
+    if user.can_view_all():
+        return True
+    if user.is_branch_head() or user.is_branch_deputy():
+        return user.manages_branch(branch_id)
+    return False
+
+
 # ==================== Branch Routes ====================
 
 
 # إنشاء فرع جديد
 @branch_dept_bp.route('/api/branches', methods=['POST'])
 @token_required
+@super_admin_required
 def create_branch(user_id):
     data = request.get_json()
     
@@ -119,6 +139,7 @@ def get_branch(user_id, id):
 # تحديث فرع
 @branch_dept_bp.route('/api/branches/<int:id>', methods=['PUT'])
 @token_required
+@super_admin_required
 def update_branch(user_id, id):
     try:
         branch = Branch.query.get(id)
@@ -162,6 +183,7 @@ def update_branch(user_id, id):
 # حذف فرع
 @branch_dept_bp.route('/api/branches/<int:id>', methods=['DELETE'])
 @token_required
+@super_admin_required
 def delete_branch(user_id, id):
     try:
         branch = Branch.query.get(id)
@@ -206,6 +228,7 @@ def delete_branch(user_id, id):
 # إنشاء قسم جديد
 @branch_dept_bp.route('/api/departments', methods=['POST'])
 @token_required
+@super_admin_required
 def create_department(user_id):
     data = request.get_json()
     
@@ -334,6 +357,7 @@ def get_department(user_id, id):
 # تحديث قسم
 @branch_dept_bp.route('/api/departments/<int:id>', methods=['PUT'])
 @token_required
+@super_admin_required
 def update_department(user_id, id):
     try:
         department = Department.query.get(id)
@@ -382,6 +406,7 @@ def update_department(user_id, id):
 # حذف قسم
 @branch_dept_bp.route('/api/departments/<int:id>', methods=['DELETE'])
 @token_required
+@super_admin_required
 def delete_department(user_id, id):
     try:
         department = Department.query.get(id)
@@ -427,6 +452,7 @@ def delete_department(user_id, id):
 # ربط قسم بفرع
 @branch_dept_bp.route('/api/branches/<int:branch_id>/departments/<int:dept_id>', methods=['POST'])
 @token_required
+@super_admin_required
 def link_branch_department(user_id, branch_id, dept_id):
     try:
         branch = Branch.query.get(branch_id)
@@ -461,6 +487,7 @@ def link_branch_department(user_id, branch_id, dept_id):
 # إلغاء ربط قسم بفرع
 @branch_dept_bp.route('/api/branches/<int:branch_id>/departments/<int:dept_id>', methods=['DELETE'])
 @token_required
+@super_admin_required
 def unlink_branch_department(user_id, branch_id, dept_id):
     try:
         link = BranchDepartment.query.filter_by(
@@ -576,6 +603,7 @@ def get_department_branches(user_id, dept_id):
 # تعيين مستخدم كرئيس قسم
 @branch_dept_bp.route('/api/departments/<int:dept_id>/head/<int:user_id>', methods=['POST'])
 @token_required
+@super_admin_required
 def assign_department_head(current_user_id, dept_id, user_id):
     try:
         department = Department.query.get(dept_id)
@@ -642,6 +670,7 @@ def assign_department_head(current_user_id, dept_id, user_id):
 # إلغاء تعيين مستخدم من إدارة قسم
 @branch_dept_bp.route('/api/departments/<int:dept_id>/head/<int:user_id>', methods=['DELETE'])
 @token_required
+@super_admin_required
 def remove_user_from_department(current_user_id, dept_id, user_id):
     try:
         department = Department.query.get(dept_id)
@@ -808,6 +837,7 @@ def get_department_head(user_id, dept_id):
 # إلغاء تعيين رئيس قسم
 @branch_dept_bp.route('/api/departments/<int:dept_id>/head', methods=['DELETE'])
 @token_required
+@super_admin_required
 def remove_department_head(user_id, dept_id):
     try:
         department = Department.query.get(dept_id)
@@ -886,6 +916,8 @@ def get_department_head_fun(user_id, dept_id):
 @branch_dept_bp.route('/api/departments/<int:dept_id>/employees', methods=['GET'])
 @token_required
 def get_department_employees(user_id, dept_id):
+    if not _can_view_department(user_id, dept_id):
+        return jsonify({'message': 'ليس لديك صلاحية عرض موظفي هذا القسم'}), 403
     try:
         department = Department.query.get(dept_id)
         
@@ -942,6 +974,8 @@ def get_department_employees(user_id, dept_id):
 @branch_dept_bp.route('/api/branches/<int:branch_id>/employees', methods=['GET'])
 @token_required
 def get_branch_employees(user_id, branch_id):
+    if not _can_view_branch(user_id, branch_id):
+        return jsonify({'message': 'ليس لديك صلاحية عرض موظفي هذا الفرع'}), 403
     try:
         branch = Branch.query.get(branch_id)
         
@@ -1001,6 +1035,7 @@ def get_branch_employees(user_id, branch_id):
 # تحديث معلومات القسم والفرع للموظف
 @branch_dept_bp.route('/api/employees/<int:emp_id>/assignment', methods=['PUT'])
 @token_required
+@super_admin_required
 def update_employee_assignment(user_id, emp_id):
     try:
         employee = Employee.query.get(emp_id)
@@ -1293,6 +1328,8 @@ def update_employee_assignment(user_id, emp_id):
 @branch_dept_bp.route('/api/employees/unassigned', methods=['GET'])
 @token_required
 def get_unassigned_employees(user_id):
+    if not user_id.can_view_all():
+        return jsonify({'message': 'ليس لديك صلاحية عرض هذه القائمة'}), 403
     try:
         # تحديد نوع عدم التعيين (قسم أو فرع أو كلاهما)
         filter_type = request.args.get('filter', 'both')
@@ -1355,6 +1392,7 @@ def get_unassigned_employees(user_id):
 # تعيين موظفين متعددين لقسم
 @branch_dept_bp.route('/api/departments/<int:dept_id>/employees/assign', methods=['POST'])
 @token_required
+@super_admin_required
 def assign_employees_to_department(user_id, dept_id):
     try:
         department = Department.query.get(dept_id)
@@ -1418,6 +1456,7 @@ def assign_employees_to_department(user_id, dept_id):
 # تعيين موظفين متعددين لفرع
 @branch_dept_bp.route('/api/branches/<int:branch_id>/employees/assign', methods=['POST'])
 @token_required
+@super_admin_required
 def assign_employees_to_branch(user_id, branch_id):
     try:
         branch = Branch.query.get(branch_id)

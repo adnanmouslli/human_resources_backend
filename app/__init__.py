@@ -89,6 +89,7 @@ def create_app():
     from app.recruitment.lock import recruitment_lock_bp
     from app.routes.backup import backup_bp
     from app.routes.adms import adms_bp
+    from app.routes.employee_transfer import employee_transfer_bp
 
     app.register_blueprint(auth_routes)
     app.register_blueprint(employee_bp)
@@ -119,6 +120,7 @@ def create_app():
     app.register_blueprint(recruitment_bp)
     app.register_blueprint(recruitment_lock_bp)
     app.register_blueprint(backup_bp)
+    app.register_blueprint(employee_transfer_bp)
 
     app.config['UPLOAD_FOLDER'] = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'uploads')
     app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
@@ -137,6 +139,13 @@ def create_app():
             RecruitmentLockSettings.__table__.create(bind=db.engine, checkfirst=True)
         except Exception as e:
             app.logger.warning(f'recruitment_lock_settings: تعذر التحقق من الجدول: {e}')
+
+        # سجل نقل الموظفين بين الأقسام/الفروع (آمن للتكرار)
+        try:
+            from app.models.employee_transfer import EmployeeTransfer
+            EmployeeTransfer.__table__.create(bind=db.engine, checkfirst=True)
+        except Exception as e:
+            app.logger.warning(f'employee_transfers: تعذر التحقق من الجدول: {e}')
 
         # خبرات المتقدمين: تقسيم "الوظيفة" إلى "المسمى الوظيفي" (job_title) و"المهام" (tasks)
         # عند إضافة job_title لأول مرة تُنقل قيم الوظيفة القديمة (position) إلى المهام - مرة واحدة فقط

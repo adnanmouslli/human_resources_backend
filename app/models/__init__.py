@@ -38,6 +38,7 @@ from .kpi import (
     KpiCriterionScore, KpiMonthlySummary, KpiSettings,
 )
 from .notification import Notification, NotificationSetting
+from .employee_transfer import EmployeeTransfer
 from .relationships import *
 
 # Recruitment module models

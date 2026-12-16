@@ -8,7 +8,7 @@ from app.models.user import User
 from app.models.branch import Branch
 from app.models.department import Department
 
-from app.utils import token_required
+from app.utils import token_required, super_admin_required
 from app.services.user_account_service import ensure_employee_user_account
 from app.services.advance_limit_service import (
     employee_limit_fields_payload,
@@ -1463,6 +1463,7 @@ def classify_employees(current_user):
 
 @employee_bp.route('/api/employees/<int:emp_id>/assignment', methods=['DELETE'])
 @token_required
+@super_admin_required
 def remove_employee_assignment(current_user, emp_id):
     """إزالة تعيين الموظف بالكامل من الفرع والقسم وحذف الحساب الإداري"""
     try:
