@@ -75,7 +75,7 @@ nginx (على السيرفر نفسه)
 | jana | jana.almohtaseb-hr.com | 31003 | hr_1 / hr_jana | **إنتاج**. عبر الدومين فقط (أُغلقت منافذ IP:3000 و IP:4000 في 2026-11-25) |
 | mm | mm.almohtaseb-hr.com | 31001 | hr_mm / hr_mm | أُنشئ بـ `hr new`؛ قاعدة `Arabic_CI_AS` |
 | tayb | tayb.almohtaseb-hr.com | 31002 | hr_tayb / hr_tayb | أُنشئ بـ `hr new` في 2026-12-16 (مكان askf المحذوف)؛ قاعدة `Arabic_CI_AS`؛ أدمن `tayb` |
-| sdi | sdi.almohtaseb-hr.com | 31004 | hr_sdi / hr_sdi | أُعيد إنشاؤه بـ `hr new` في 2026-12-12؛ قاعدة `Arabic_CI_AS`؛ الأدمن `sdi` (كلمة السر في `clients/sdi/admin-initial-password`)؛ العملات: ليرة سورية (افتراضية) + دولار |
+| sdi | sdi.almohtaseb-hr.com | 31004 | hr_sdi / hr_sdi | أُعيد إنشاؤه بـ `hr new` في 2026-12-12؛ قاعدة `Arabic_CI_AS`؛ الأدمن `sdi` (تغيّرت كلمة سره؛ `admin-initial-password` قديم)؛ العملات: ليرة سورية (افتراضية) + دولار؛ ADMS: `GED7253200239` عبر IP:8081 |
 
 ### المراقبة والتنبيهات
 - **Uptime Kuma** (`ops/monitor/compose.yml`، حاوية `uptime-kuma` على `127.0.0.1:3901`، بياناته `/srv/monitor/uptime-kuma`)،
@@ -234,6 +234,10 @@ git push origin production                     # يُنصح (السكربت يح
 - ⚠️ جهازا askf القديمان (`UFS2253400795/96`) ما زالا مضبوطين على `38.242.132.87:8081`؛ عند فتح المنفذ أرسلا 6 بصمات دخلت sdi
   (أرقام بصمة متطابقة صدفة). مُنعا في nginx (`if ($arg_SN ...) return 403` على 8081) وحُذفت السجلات الستة
   (نسخة قبلها: `/root/archive/sdi-pre-attdel-20261217-1328/`). الدرس: قبل فتح منفذ ADMS قديم تحقق من `access.log` عمّن ما زال يتصل.
+- sdi ربط أول جهاز بصمة: SN `GED7253200239` على `38.242.132.87:8081` (بالـ IP؛ الجهاز لا يقبل أحرفاً). رفع كل سجله القديم
+  عند أول اتصال؛ حُذف الحضور قبل 2026-12-01 بطلب صاحب المشروع (993 سجلاً؛ نسخة قبلها: `/root/archive/sdi-pre-olddel-20261217-1409/`).
+  ساعة الجهاز صحيحة. `ADMS_ALLOWED_SERIALS = ['GED7253200239']` في `clients/sdi/config.py` (+ إعادة تشغيل sdi) — أي SN آخر 403.
+  متبقٍّ: أرقام البصمة لمعظم موظفي sdi غير مُدخلة (تُرفض بصماتهم) — بانتظار قائمة مستخدمي الجهاز.
 
 ### 2026-12-16 (عملات متعددة لكل زبون)
 - ميزة العملات: `currency_service` + `GET /api/settings/currencies` + عمود `employees.currency` (يُضاف تلقائياً، NULL)،
