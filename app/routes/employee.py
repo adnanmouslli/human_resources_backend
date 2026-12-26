@@ -939,11 +939,13 @@ def get_list_employees(user):
 # Get Employee by ID
 @employee_bp.route('/api/employees/<int:id>', methods=['GET'])
 @token_required
-def get_employee(user_id, id):
+def get_employee(user, id):
     employee = Employee.query.get(id)
 
     if not employee:
         return jsonify({'message': 'Employee not found'}), 404
+    if not user.can_view_employee(employee):
+        return jsonify({'message': 'ليس لديك صلاحية الوصول لهذا الموظف'}), 403
 
     branch_name = None
     if employee.branch_id:

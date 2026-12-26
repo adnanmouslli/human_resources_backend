@@ -1149,6 +1149,8 @@ def calculate_employee_period_payroll(user, employee_id):
         employee = Employee.query.get(employee_id)
         if not employee:
             return jsonify({'message': f'Employee with ID {employee_id} not found'}), 404
+        if not user.can_view_employee(employee):
+            return jsonify({'message': 'ليس لديك صلاحية الوصول لهذا الموظف'}), 403
 
         # حساب راتب الموظف للفترة المحددة
         salary_result = calculate_employee_salary_period(employee, start_date, end_date)
@@ -1948,6 +1950,8 @@ def generate_payslip_html(user, employee_id):
             return jsonify({
                 'message': f'Employee with ID {employee_id} not found'
             }), 404
+        if not user.can_view_employee(employee):
+            return jsonify({'message': 'ليس لديك صلاحية الوصول لهذا الموظف'}), 403
         
         # حساب الراتب
         salary_result = calculate_employee_salary_period(employee, start_date, end_date)
@@ -2029,6 +2033,8 @@ def preview_payslip_data(user, employee_id):
             return jsonify({
                 'message': f'Employee with ID {employee_id} not found'
             }), 404
+        if not user.can_view_employee(employee):
+            return jsonify({'message': 'ليس لديك صلاحية الوصول لهذا الموظف'}), 403
         
         # حساب الراتب
         salary_result = calculate_employee_salary_period(employee, start_date, end_date)
@@ -2098,6 +2104,10 @@ def generate_batch_payslips_html(user):
         by_id = {}
         for i in range(0, len(employee_ids), 1000):
             by_id.update((e.id, e) for e in Employee.query.filter(Employee.id.in_(employee_ids[i:i + 1000])))
+        if not user.can_view_all():
+            allowed = {e.id for e in user.get_accessible_employees(include_inactive=True)} | {user.employee_id}
+            if any(emp_id not in allowed for emp_id in by_id):
+                return jsonify({'message': 'ليس لديك صلاحية الوصول لبعض الموظفين المحددين'}), 403
         payroll_data = PayrollData(list(by_id.values()), start_date, end_date, get_settings())
 
         for emp_id in employee_ids:

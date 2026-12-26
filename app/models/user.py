@@ -314,6 +314,15 @@ class User(db.Model):
                 })
         return details
 
+    def can_view_employee(self, employee):
+        """
+        هل يرى هذا المستخدم بيانات الموظف الخاصة (الراتب وقسيمته وملفه)؟
+        سجله هو، أو موظف ضمن نطاقه حسب get_accessible_employees (يشمل غير المفعّلين).
+        """
+        if self.can_view_all() or (self.employee_id and self.employee_id == employee.id):
+            return True
+        return employee.id in {e.id for e in self.get_accessible_employees(include_inactive=True)}
+
     def get_accessible_employees(self, include_inactive=False):
         """
         الحصول على قائمة الموظفين الذين يمكن للمستخدم الوصول إليهم.

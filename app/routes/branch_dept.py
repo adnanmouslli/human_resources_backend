@@ -35,6 +35,13 @@ def _can_view_branch(user, branch_id):
     return False
 
 
+def _visible_salary(viewer, employee):
+    """راتب الموظف، أو None إن لم يكن ضمن صلاحية المستخدم."""
+    if not viewer.can_view_employee(employee):
+        return None
+    return float(employee.salary) if employee.salary else 0
+
+
 # ==================== Branch Routes ====================
 
 
@@ -750,7 +757,7 @@ def get_department_managers(user_id, dept_id):
                     'full_name': employee.full_name,
                     'role_type': management.role_type,
                     'position': job_title,
-                    'salary': float(employee.salary) if employee.salary else 0,
+                    'salary': _visible_salary(user_id, employee),
                     'work_system': employee.work_system,
                     'branch_id': employee.branch_id,
                     'branch_name': branch_name,
@@ -817,7 +824,7 @@ def get_department_head(user_id, dept_id):
                 'id': employee.id,
                 'full_name': employee.full_name,
                 'position': job_title,
-                'salary': float(employee.salary) if employee.salary else 0,
+                'salary': _visible_salary(user_id, employee),
                 'work_system': employee.work_system,
                 'branch_id': employee.branch_id,
                 'branch_name': branch_name,
@@ -896,7 +903,7 @@ def get_department_head_fun(user_id, dept_id):
                 'id': employee.id,
                 'full_name': employee.full_name,
                 'position': job_title,
-                'salary': float(employee.salary) if employee.salary else 0,
+                'salary': _visible_salary(user_id, employee),
                 'work_system': employee.work_system,
                 'branch_id': employee.branch_id,
                 'branch_name': branch_name,

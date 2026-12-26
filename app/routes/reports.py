@@ -1150,6 +1150,8 @@ def preview_payslip(user, employee_id):
         employee = Employee.query.get(employee_id)
         if not employee:
             return jsonify({'message': f'Employee with ID {employee_id} not found'}), 404
+        if not user.can_view_employee(employee):
+            return jsonify({'message': 'ليس لديك صلاحية الوصول لهذا الموظف'}), 403
 
         # حساب راتب الموظف
         salary_result = calculate_employee_salary_period(employee, start_date, end_date)
