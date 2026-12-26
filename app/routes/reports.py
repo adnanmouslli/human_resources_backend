@@ -1401,11 +1401,13 @@ def create_monthly_system_details(details, styles):
                 value = days_count * (daily_rate / 2)
             elif i == 4:  # غياب بعذر
                 value = days_count * daily_rate
-            elif i in [5, 6]:  # غياب بدون عذر وأيام مفقودة
-                value = days_count * (daily_rate * 2)
-            else:
+            else:  # غياب بدون عذر (ومنه الأيام المفقودة): قيمته حسب إعدادات الزبون، ضمن الإجمالي أدناه
                 value = 0
             attendance_data[i][2] = f"{value:,.0f} {sym}" if value > 0 else "-"
+        attendance_data.append([
+            process_arabic_text('إجمالي الخصم'), str(details.get('absence_deducted_days', 0)),
+            f"{float(details.get('total_deductions', 0)):,.0f} {sym}"
+        ])
     
     attendance_table = Table(attendance_data, colWidths=[4*cm, 2.5*cm, 2.5*cm])
     attendance_table.setStyle(create_arabic_table_style(attendance_data))
@@ -1484,13 +1486,21 @@ def create_shift_system_details(details, styles):
     # ملخص الورديات
     shift_summary = [
         [process_arabic_text('البيان'), process_arabic_text('القيمة')],
-        [process_arabic_text('أيام العمل'), str(details.get('total_days', 0))],
+        [process_arabic_text('أيام العمل'), str(details.get('period_info', {}).get('working_days', 0))],
         [process_arabic_text('ساعات العمل'), f"{details.get('total_working_minutes', 0) // 60} ساعة و {details.get('total_working_minutes', 0) % 60} دقيقة"],
         [process_arabic_text('ساعات إضافية'), f"{details.get('total_overtime_minutes', 0) // 60} ساعة و {details.get('total_overtime_minutes', 0) % 60} دقيقة"],
         [process_arabic_text('دقائق التأخير'), str(details.get('total_delay_minutes', 0))],
         [process_arabic_text('دقائق الاستراحة الزائدة'), str(details.get('total_excess_break_minutes', 0))]
     ]
     
+    if 'absent_days' in details:
+        shift_summary[2:2] = [
+            [process_arabic_text('أيام الحضور'), str(details['present_days'])],
+            [process_arabic_text('أيام الغياب'), str(details['absent_days'])],
+            [process_arabic_text('خصم الغياب'), f"{float(details['absence_deductions']):,.0f} {sym}"],
+            [process_arabic_text('خصم الإجازات'), f"{float(details['leave_deductions']):,.0f} {sym}"],
+        ]
+
     # إضافة القيم المالية إذا وجدت
     if 'overtime_value' in details:
         shift_summary.extend([

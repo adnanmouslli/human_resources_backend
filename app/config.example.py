@@ -41,3 +41,19 @@ class Config:
     # الرموز المتاحة: EGP, SYP, USD, SAR, EUR, TRY. مثال sdi: ['SYP', 'USD'] و 'SYP'
     CURRENCIES = ['EGP']
     DEFAULT_CURRENCY = 'EGP'
+
+    # قواعد حساب الرواتب (app/services/payroll_settings.py فيه كل الخيارات وشرحها).
+    # هذه قيم البداية فقط: ما يُحفظ من شاشة "إعدادات الرواتب" يحل محلها.
+    # زبون بلا PAYROLL = الحساب القديم (بلا غياب ولا بصمات)، حتى لا تتغير رواتبه عند التحديث.
+    #   period_start_day: أول يوم في دورة الراتب (26 = من 26 الشهر السابق إلى 25 الحالي)
+    #   month_days: قسمة الراتب على أيام الدورة 'period'، أو أيام شهر نهايتها 'end_month'، أو رقم ثابت مثل 30
+    #   absence_deduction_days: كم يوم راتب يُخصم عن كل يوم غياب بلا إجازة
+    # مثال sdi: نفس القيم مع 'period_start_day': 26
+    PAYROLL = {
+        'period_start_day': 1,
+        'month_days': 'period',
+        'use_attendance': True,
+        'absence_deduction_days': 1,
+        'include_rewards_penalties': True,
+        'prorate_joining': True,
+    }

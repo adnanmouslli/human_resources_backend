@@ -39,6 +39,7 @@ from .kpi import (
 )
 from .notification import Notification, NotificationSetting
 from .employee_transfer import EmployeeTransfer
+from .payroll_setting import PayrollSetting
 from .relationships import *
 
 # Recruitment module models

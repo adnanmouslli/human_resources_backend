@@ -149,6 +149,13 @@ def create_app():
         except Exception as e:
             app.logger.warning(f'employee_transfers: تعذر التحقق من الجدول: {e}')
 
+        # إعدادات الرواتب المحفوظة من الشاشة (آمن للتكرار)
+        try:
+            from app.models.payroll_setting import PayrollSetting
+            PayrollSetting.__table__.create(bind=db.engine, checkfirst=True)
+        except Exception as e:
+            app.logger.warning(f'payroll_settings: تعذر التحقق من الجدول: {e}')
+
         # بدلات اليوم المحدد (ea0ae69): لم تُنشأ في القواعد الأقدم من الميزة (jana) فكانت تعطي 500 (آمن للتكرار)
         try:
             from app.models.employee_extras import EmployeeDayAllowance

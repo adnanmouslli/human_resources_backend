@@ -1,13 +1,39 @@
-from flask import Blueprint, render_template_string, request, jsonify
+from flask import Blueprint, current_app, render_template_string, request, jsonify
 from datetime import datetime, date, timedelta
-from sqlalchemy import extract, and_
 from decimal import Decimal
-from app import db
-from app.models import AttendanceType, Employee, JobTitle, MonthlyAttendance, Attendance, ProductionMonitoring, Advance, Shift, user, EmployeeDayAllowance
-from app.utils import token_required
+from app.models import Employee
+from app.models.monthly_attendance import AttendanceTypeEnum
+from app.utils import super_admin_required, token_required
 from app.services import currency_service
+from app.services.payroll_data import PayrollData
+from app.services.payroll_settings import (
+    daily_amount, get_settings, prorate, save_settings, settings_history, settings_payload,
+)
 
 payroll_bp = Blueprint('payroll', __name__)
+
+
+@payroll_bp.route('/api/payroll/settings', methods=['GET'])
+@token_required
+def get_payroll_settings(user):
+    """قواعد الرواتب ودورتها لهذا الزبون؛ وللمدير العام سجل التغييرات"""
+    payload = settings_payload()
+    if user.is_super_admin():
+        payload['history'] = settings_history()
+    return jsonify(payload), 200
+
+
+@payroll_bp.route('/api/payroll/settings', methods=['PUT'])
+@token_required
+@super_admin_required
+def update_payroll_settings(user):
+    """حفظ قواعد الرواتب (المدير العام فقط). تسري فوراً على كل حساب لاحق."""
+    try:
+        save_settings(request.get_json(silent=True), user)
+    except ValueError as e:
+        return jsonify({'message': str(e)}), 400
+    return jsonify({**settings_payload(), 'history': settings_history()}), 200
+
 
 @payroll_bp.route('/api/payroll/calculate-period', methods=['POST'])
 @token_required
@@ -103,16 +129,24 @@ def calculate_period_payroll(user):
                 'total_working_hours': 0,
                 'total_overtime_hours': 0,
                 'total_delay_minutes': 0,
-                'total_break_minutes': 0
+                'total_break_minutes': 0,
+                'total_absent_days': 0,
+                'total_absence_deductions': Decimal('0')
             }
         }
 
         # مجاميع لكل عملة (المجاميع العامة أعلاه صحيحة فقط حين تكون العملة واحدة)
         currency_totals = {}
 
+        # كل بيانات الفترة لكل الموظفين دفعة واحدة
+        payroll_data = PayrollData(employees, start_date, end_date, get_settings())
+
         # معالجة كل موظف
         for employee in employees:
-            salary_result = calculate_employee_salary_period(employee, start_date, end_date)
+            salary_result = calculate_employee_salary_period(employee, start_date, end_date, payroll_data)
+            # التفاصيل اليومية ثقيلة ولا تعرضها القائمة؛ تأتي مع طلب راتب الموظف الواحد
+            for heavy in ('daily_records', 'shift_info'):
+                salary_result['system_details'].pop(heavy, None)
             _add_currency_totals(currency_totals, salary_result)
 
             # تحديث الإحصائيات العامة
@@ -156,6 +190,14 @@ def calculate_period_payroll(user):
         for stats in systems_statistics.values():
             if 'totals_by_currency' in stats:
                 stats['totals_by_currency'] = {c: str(v) for c, v in stats['totals_by_currency'].items()}
+
+        results = monthly_system_employees + production_system_employees + shift_system_employees + hourly_employees
+        general_statistics['failed_employees'] = sum(1 for r in results if r.get('failed'))
+        general_statistics['employees_with_warnings'] = sum(1 for r in results if r['warnings'])
+        # أيام عمل بلا أي بصمة في الشركة كلها (الأجهزة متوقفة غالباً): لم تُخصم وتحتاج مراجعة
+        general_statistics['days_without_data'] = sorted({
+            day for r in results for day in r['system_details'].get('days_without_data', [])
+        })
 
         # تجميع النتيجة النهائية
         result = {
@@ -211,119 +253,124 @@ def _currency_totals_list(totals):
     return [{k: (str(v) if isinstance(v, Decimal) else v) for k, v in row.items()} for row in rows]
 
 
-def calculate_employee_salary_period(employee, start_date, end_date):
-    """حساب راتب موظف واحد لفترة محددة"""
+def calculate_employee_salary_period(employee, start_date, end_date, data=None):
+    """
+    حساب راتب موظف واحد لفترة محددة.
+    data: بيانات محمّلة مسبقاً لمجموعة موظفين (PayrollData)؛ تُحمَّل لهذا الموظف وحده إن لم تُمرَّر.
+    """
+    if data is None:
+        data = PayrollData([employee], start_date, end_date, get_settings())
+    settings = data.settings
+
+    # من بدأ العمل خلال الفترة يُحسب من تاريخ تعيينه (إن كان الإعداد مفعّلاً)
+    pay_start = start_date
+    if settings.prorate_joining and employee.date_of_joining:
+        pay_start = max(start_date, employee.date_of_joining)
+
+    # الراتب الأساسي والبدلات والتأمينات بشكل نسبي للفترة
+    basic_salary = Decimal(str(employee.salary or 0))
+    period_basic_salary = prorate(basic_salary, pay_start, end_date, settings)
+    period_allowances = prorate(Decimal(str(employee.allowances or 0)), pay_start, end_date, settings)
+    insurance_deduction = calculate_insurance_for_period(employee, pay_start, end_date, settings)
+
     try:
-        # حساب عدد الأيام في الفترة
         period_days = (end_date - start_date).days + 1
-
-        # القيم الأساسية
-        basic_salary = Decimal(str(employee.salary or 0))
-        allowances = Decimal(str(employee.allowances or 0))
-
-        # حساب الراتب الأساسي والبدلات بشكل نسبي للفترة
-        period_basic_salary = calculate_proportional_salary(basic_salary, start_date, end_date)
-        period_allowances = calculate_proportional_allowances(allowances, start_date, end_date)
-
-        # التحقق من صلاحية التأمينات للفترة
-        insurance_deduction = calculate_insurance_for_period(employee, start_date, end_date)
 
         total_additions = Decimal('0')
         total_deductions = insurance_deduction
         notes = []
+        warnings = []
         system_details = {}
         system_type = 'none'
 
-        # إضافة ملاحظة حول التأمينات
+        if pay_start > start_date:
+            notes.append(f"تاريخ التعيين {pay_start.isoformat()}: الراتب محسوب من هذا التاريخ")
+
         if insurance_deduction > 0:
-            notes.append(f"التأمينات للفترة: {insurance_deduction}")
+            notes.append(f"التأمينات للفترة: {_money(insurance_deduction)}")
 
         # === الإضافات والخصومات الديناميكية (بدلات/خصومات مخصصة لكل موظف) ===
         # تُحسب نسبياً لفترة الحساب بنفس منطق الراتب والبدلات
         dynamic_components = []
-        try:
-            components = list(employee.salary_components.filter_by(is_active=True))
-        except Exception:
-            components = []
-        for comp in components:
+        for comp in data.components.get(employee.id, []):
             amount = Decimal(str(comp.amount or 0))
-            proportional = calculate_proportional_salary(amount, start_date, end_date)
-            comp_info = {
+            proportional = prorate(amount, pay_start, end_date, settings)
+            if comp.component_type == 'addition':
+                total_additions += proportional
+            elif comp.component_type == 'deduction':
+                total_deductions += proportional
+            dynamic_components.append({
                 'id': comp.id,
                 'name': comp.name,
                 'type': comp.component_type,
                 'monthly_amount': str(amount),
                 'period_amount': str(proportional),
-            }
-            if comp.component_type == 'addition':
-                total_additions += proportional
-            elif comp.component_type == 'deduction':
-                total_deductions += proportional
-            dynamic_components.append(comp_info)
+            })
 
         if dynamic_components:
-            names = [f"{c['name']}({c['type'][:3]}):{c['period_amount']}" for c in dynamic_components]
+            names = [f"{c['name']}({c['type'][:3]}):{_money(c['period_amount'])}" for c in dynamic_components]
             notes.append("مكونات ديناميكية: " + ", ".join(names))
 
-        # التحقق من نوع الموظف وحساب الراتب حسب النظام
-        if employee.profession and not employee.job_title:
-            # موظف بنظام الساعات
-            hourly_result = calculate_hourly_system_period(employee, start_date, end_date)
-            total_additions += Decimal(str(hourly_result.get('additions', '0')))
-            total_deductions += Decimal(str(hourly_result.get('deductions', '0')))
-            system_details = hourly_result.get('details', {})
-            system_type = 'hourly'
-            notes.append(hourly_result.get('notes', ''))
-        elif employee.job_title:
-            # موظف بمسمى وظيفي - حساب حسب نوع النظام
-            if employee.job_title.month_system:
-                monthly_result = calculate_monthly_system_period(employee, start_date, end_date)
-                total_additions += Decimal(str(monthly_result.get('additions', '0')))
-                total_deductions += Decimal(str(monthly_result.get('deductions', '0')))
-                system_details = monthly_result.get('details', {})
-                system_type = 'monthly'
-                notes.append(monthly_result.get('notes', ''))
-            elif employee.job_title.production_system:
-                production_result = calculate_production_system_period(employee, start_date, end_date)
-                total_additions += Decimal(str(production_result.get('additions', '0')))
-                system_details = production_result.get('details', {})
-                system_type = 'production'
-                notes.append(production_result.get('notes', ''))
-            elif employee.job_title.shift_system:
-                shift_result = calculate_shift_system_period(employee, start_date, end_date)
-                total_additions += Decimal(str(shift_result.get('additions', '0')))
-                total_deductions += Decimal(str(shift_result.get('deductions', '0')))
-                system_details = shift_result.get('details', {})
-                system_type = 'shift'
-                notes.append(shift_result.get('notes', ''))
+        # حساب نظام العمل
+        job_title = employee.job_title
+        calculate_system = None
+        if employee.profession and not job_title:
+            system_type, calculate_system = 'hourly', calculate_hourly_system_period
+        elif job_title and job_title.month_system:
+            system_type, calculate_system = 'monthly', calculate_monthly_system_period
+        elif job_title and job_title.production_system:
+            system_type, calculate_system = 'production', calculate_production_system_period
+        elif job_title and job_title.shift_system:
+            system_type, calculate_system = 'shift', calculate_shift_system_period
 
-        # بدلات ليوم محدد (مرة واحدة — بدون تكرار شهري)
-        day_allowances_result = calculate_day_allowances_period(employee, start_date, end_date)
-        day_allowance_amount = Decimal(str(day_allowances_result.get('amount', '0')))
-        total_additions += day_allowance_amount
-        if day_allowance_amount > 0:
-            notes.append(day_allowances_result.get('notes', ''))
-            for item in day_allowances_result.get('details', []):
-                dynamic_components.append({
-                    'id': item.get('id'),
-                    'name': item.get('name'),
-                    'type': 'addition',
-                    'monthly_amount': item.get('amount'),
-                    'period_amount': item.get('amount'),
-                    'allowance_date': item.get('date'),
-                    'one_time': True,
-                })
+        if calculate_system:
+            system_result = calculate_system(employee, pay_start, end_date, data)
+            total_additions += Decimal(str(system_result.get('additions', '0')))
+            total_deductions += Decimal(str(system_result.get('deductions', '0')))
+            system_details = system_result.get('details', {})
+            notes.append(system_result.get('notes', ''))
+            warnings.extend(system_result.get('warnings', []))
+        elif settings.use_attendance:
+            warnings.append('لا يوجد نظام عمل محدد للموظف: لم يُحسب الغياب')
 
-        # حساب السلف للفترة
-        advances_result = calculate_advances_period(employee, start_date, end_date)
-        advance_amount = Decimal(str(advances_result.get('amount', '0')))
+        # مبالغ لمرة واحدة ضمن الفترة (بدون تقسيط شهري): بدلات اليوم والمكافآت والجزاءات
+        day_allowances_result = calculate_day_allowances_period(data.day_allowances.get(employee.id, []))
+        if day_allowances_result['amount'] > 0:
+            total_additions += day_allowances_result['amount']
+            notes.append(day_allowances_result['notes'])
+            for item in day_allowances_result['details']:
+                dynamic_components.append(
+                    _one_time_component(item['id'], item['name'], 'addition', item['amount'], item['date']))
+
+        for rows, label, component_type in (
+            (data.rewards.get(employee.id, []), 'مكافأة', 'addition'),
+            (data.penalties.get(employee.id, []), 'جزاء', 'deduction'),
+        ):
+            total = sum((Decimal(str(row.amount or 0)) for row in rows), Decimal('0'))
+            if not rows:
+                continue
+            if component_type == 'addition':
+                total_additions += total
+                notes.append(f"إجمالي المكافآت: {_money(total)}")
+            else:
+                total_deductions += total
+                notes.append(f"إجمالي الجزاءات: {_money(total)}")
+            for row in rows:
+                name = f"{label} {row.document_number}" if row.document_number else label
+                dynamic_components.append(
+                    _one_time_component(row.id, name, component_type, str(row.amount or 0), row.date.isoformat()))
+
+        # السلف
+        advances_result = calculate_advances_period(data.advances.get(employee.id, []))
+        advance_amount = advances_result['amount']
         total_deductions += advance_amount
-
         if advance_amount > 0:
-            notes.append(advances_result.get('notes', ''))
+            notes.append(advances_result['notes'])
 
         # حساب صافي الراتب
         net_salary = period_basic_salary + period_allowances + total_additions - total_deductions
+        if settings.use_attendance and net_salary < 0:
+            warnings.append('الخصومات أكبر من الراتب: الصافي سالب')
 
         # إنشاء النتيجة النهائية
         result = {
@@ -331,7 +378,7 @@ def calculate_employee_salary_period(employee, start_date, end_date):
             'employee_name': employee.full_name,
             'fingerprint_id': employee.fingerprint_id,
             **_currency_fields(employee),
-            'position': employee.job_title.title_name if employee.job_title else (
+            'position': job_title.title_name if job_title else (
                 employee.profession.name if employee.profession else 'غير محدد'
             ),
             'system_type': system_type,
@@ -341,6 +388,7 @@ def calculate_employee_salary_period(employee, start_date, end_date):
             'deductions': str(total_deductions),
             'net_salary': str(net_salary),
             'notes': " | ".join(filter(None, notes)),
+            'warnings': warnings,
             'calculation_date': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
             'period_info': {
                 'start_date': start_date.strftime('%Y-%m-%d'),
@@ -349,189 +397,227 @@ def calculate_employee_salary_period(employee, start_date, end_date):
             },
             'system_details': system_details,
             'dynamic_components': dynamic_components,
-            'day_allowances': day_allowances_result.get('details', []),
+            'day_allowances': day_allowances_result['details'],
         }
 
         # إضافة تفاصيل السلف إذا وجدت
         if advance_amount > 0:
-            result['advances'] = advances_result.get('details', [])
+            result['advances'] = advances_result['details']
 
         return result
 
     except Exception as e:
-        print(f"Error in calculate_employee_salary_period: {str(e)}")
+        # النتيجة هنا راتب أساسي فقط: تُعلَّم بـ failed حتى لا تُقرأ كراتب صحيح
+        current_app.logger.exception(f"payroll: فشل حساب راتب الموظف {employee.id}")
         return create_basic_result_period(
-            employee, period_basic_salary, period_allowances, 
+            employee, period_basic_salary, period_allowances,
             Decimal('0'), insurance_deduction,
             f"خطأ في حساب الراتب: {str(e)}", start_date, end_date
         )
 
-def calculate_proportional_salary(monthly_salary, start_date, end_date):
-    """حساب الراتب الأساسي بشكل نسبي للفترة المحددة"""
-    try:
-        # تحديد الشهر والسنة للحساب النسبي
-        # إذا كانت الفترة تغطي أكثر من شهر، نحسب لكل شهر على حدة
-        total_proportional_salary = Decimal('0')
-        
-        current_date = start_date
-        while current_date <= end_date:
-            # تحديد نهاية الشهر الحالي
-            if current_date.month == 12:
-                next_month = current_date.replace(year=current_date.year + 1, month=1, day=1)
-            else:
-                next_month = current_date.replace(month=current_date.month + 1, day=1)
-            
-            month_end = (next_month - timedelta(days=1))
-            period_end_in_month = min(end_date, month_end)
-            
-            # حساب الأيام في هذا الشهر للفترة المحددة
-            days_in_period = (period_end_in_month - current_date).days + 1
-            days_in_month = month_end.day
-            
-            # حساب النسبة
-            month_proportion = Decimal(str(days_in_period)) / Decimal(str(days_in_month))
-            month_salary = monthly_salary * month_proportion
-            
-            total_proportional_salary += month_salary
-            
-            # الانتقال للشهر التالي
-            current_date = next_month
-            
-        return total_proportional_salary
-        
-    except Exception as e:
-        print(f"Error calculating proportional salary: {str(e)}")
-        return monthly_salary
 
-def calculate_proportional_allowances(allowances, start_date, end_date):
-    """حساب البدلات بشكل نسبي للفترة المحددة"""
-    return calculate_proportional_salary(allowances, start_date, end_date)
+def _money(value):
+    """للنصوص: خانتان عشريتان كحد أقصى."""
+    text = f"{Decimal(str(value)):,.2f}"
+    return text[:-3] if text.endswith('.00') else text
 
-def calculate_insurance_for_period(employee, start_date, end_date):
-    """حساب التأمينات للفترة المحددة"""
-    try:
-        if not hasattr(employee, 'insurance_deduction') or not employee.insurance_deduction:
-            return Decimal('0')
-            
-        if not hasattr(employee, 'insurance_start_date') or not hasattr(employee, 'insurance_end_date'):
-            return Decimal('0')
-            
-        if not employee.insurance_start_date or not employee.insurance_end_date:
-            return Decimal('0')
-        
-        # تحديد تداخل فترة التأمين مع الفترة المطلوبة
-        insurance_start = max(employee.insurance_start_date, start_date)
-        insurance_end = min(employee.insurance_end_date, end_date)
-        
-        if insurance_start > insurance_end:
-            return Decimal('0')  # لا يوجد تداخل
-        
-        # حساب الأيام الفعلية للتأمين في الفترة
-        insurance_days = (insurance_end - insurance_start).days + 1
-        total_period_days = (end_date - start_date).days + 1
-        
-        # حساب التأمين بشكل نسبي
-        insurance_proportion = Decimal(str(insurance_days)) / Decimal(str(total_period_days))
-        monthly_insurance = Decimal(str(employee.insurance_deduction))
-        
-        return calculate_proportional_salary(monthly_insurance, insurance_start, insurance_end)
-        
-    except Exception as e:
-        print(f"Error calculating insurance for period: {str(e)}")
+
+def _one_time_component(row_id, name, component_type, amount, day):
+    return {
+        'id': row_id, 'name': name, 'type': component_type,
+        'monthly_amount': amount, 'period_amount': amount,
+        'allowance_date': day, 'one_time': True,
+    }
+
+
+def calculate_insurance_for_period(employee, start_date, end_date, settings):
+    """التأمينات عن الأيام التي يغطيها التأمين من الفترة"""
+    if not (employee.insurance_deduction and employee.insurance_start_date and employee.insurance_end_date):
         return Decimal('0')
+    return prorate(
+        Decimal(str(employee.insurance_deduction)),
+        max(employee.insurance_start_date, start_date),
+        min(employee.insurance_end_date, end_date),
+        settings,
+    )
 
-def calculate_monthly_system_period(employee, start_date, end_date):
-    """حساب راتب النظام الشهري لفترة محددة"""
-    try:
-        attendances = MonthlyAttendance.query.filter(
-            MonthlyAttendance.employee_id == employee.id,
-            MonthlyAttendance.date.between(start_date, end_date)
-        ).all()
 
-        # حساب المعدل اليومي بناءً على الراتب الشهري
-        monthly_salary = Decimal(str(employee.salary or 0))
-        period_days = (end_date - start_date).days + 1
-        
-        # حساب المعدل اليومي (استخدام 30 كمعيار أو الأيام الفعلية في الشهر)
-        daily_rate = monthly_salary / Decimal('30')
+class AbsenceCounter:
+    """أيام الغياب المخصومة لموظف واحد، مع ما لم يُخصم ويحتاج مراجعة."""
 
-        total_amount = Decimal('0')
-        deductions = Decimal('0')
-        attendance_details = {
-            'full_days': 0,
-            'half_days': 0,
-            'online_days': 0,
-            'excused_absences': 0,
-            'unexcused_absences': 0,
-            'missing_days': 0,
-            'daily_rate': str(daily_rate),
-            'period_days': period_days
-        }
+    def __init__(self, employee, data):
+        self.employee = employee
+        self.data = data
+        self.salary = Decimal(str(employee.salary or 0))
+        self.absent_dates = []
+        self.no_data_dates = []
+        self.deducted_days = Decimal('0')
+        self.leave_days = Decimal('0')
+        self.leave_amount = Decimal('0')
+        self.amount = Decimal('0')
+        has_records = bool(data.attendances.get(employee.id) or data.monthly.get(employee.id))
+        self.unidentified = (
+            data.settings.skip_employees_without_fingerprint
+            and not (employee.fingerprint_id or '').strip() and not has_records
+        )
 
-        # معالجة سجلات الحضور
-        recorded_dates = set()
-        for attendance in attendances:
-            recorded_dates.add(attendance.date)
-            
-            if attendance.attendance_type == AttendanceType.FULL_DAY:
-                total_amount += daily_rate
-                attendance_details['full_days'] += 1
-            elif attendance.attendance_type in [AttendanceType.HALF_DAY, AttendanceType.ONLINE_DAY]:
-                total_amount += (daily_rate / Decimal('2'))
-                if attendance.attendance_type == AttendanceType.HALF_DAY:
-                    attendance_details['half_days'] += 1
-                else:
-                    attendance_details['online_days'] += 1
-            elif attendance.attendance_type == AttendanceType.ABSENT:
-                if attendance.is_excused_absence:
-                    deductions += daily_rate
-                    attendance_details['excused_absences'] += 1
-                else:
-                    deductions += (daily_rate * Decimal('2'))
-                    attendance_details['unexcused_absences'] += 1
+    def deduct(self, day, days):
+        self.deducted_days += days
+        self.amount += daily_amount(self.salary, day, self.data.settings) * days
 
-        # حساب الأيام المفقودة (الأيام التي ليس لها سجل حضور)
-        total_expected_days = period_days
-        total_recorded_days = len(recorded_dates)
-        missing_days = max(0, total_expected_days - total_recorded_days)
-        
-        if missing_days > 0:
-            # اعتبار الأيام المفقودة كغياب بدون عذر
-            deductions += (daily_rate * Decimal('2') * Decimal(str(missing_days)))
-            attendance_details['missing_days'] = missing_days
-            attendance_details['unexcused_absences'] += missing_days
+    def on_leave(self, day, fraction=Decimal('1')):
+        """إجازة معتمدة: مجانية أو تُخصم حسب الإعداد. fraction: الجزء من اليوم (الساعية)."""
+        days = self.data.settings.leave_deduction_days * min(fraction, Decimal('1'))
+        self.leave_days += days
+        self.leave_amount += daily_amount(self.salary, day, self.data.settings) * days
 
-        attendance_details.update({
-            'total_amount': str(total_amount),
-            'total_deductions': str(deductions),
-            'net_amount': str(total_amount - deductions)
-        })
+    def cap(self, limit):
+        """الغياب والإجازات معاً لا يتجاوزان راتب الفترة (مع خصم يومين عن كل يوم مثلاً)."""
+        self.amount = min(self.amount, limit)
+        self.leave_amount = min(self.leave_amount, limit - self.amount)
 
+    def absent(self, day, covered=Decimal('0')):
+        """يوم عمل بلا حضور. covered: الجزء المغطى بإجازة ساعية (0..1). يرجع وصف اليوم."""
+        if day >= date.today():
+            return 'اليوم لم ينتهِ بعد'
+        if self.unidentified:
+            return 'الموظف بلا رقم بصمة - لا يوجد خصم'
+        if self.data.settings.skip_days_without_data and day not in self.data.dates_with_punches:
+            self.no_data_dates.append(day)
+            return 'لا توجد بصمات لأي موظف في هذا اليوم - لا يوجد خصم'
+        decided = self.data.absence_days.get((self.employee.id, day))
+        if decided is not None:
+            days = Decimal(str(decided))  # قرار معاملة الغياب المعتمدة
+        else:
+            days = self.data.settings.absence_deduction_days * (1 - min(covered, Decimal('1')))
+        self.absent_dates.append(day)
+        self.deduct(day, days)
+        return f'غياب بدون إجازة - خصم {_days(days)} يوم'
+
+    def warnings(self, present_days):
+        result = []
+        if self.unidentified:
+            result.append('الموظف بلا رقم بصمة وبلا أي حضور: لم يُخصم غياب')
+        elif self.absent_dates and not present_days:
+            result.append('لم يسجل الموظف أي حضور خلال الفترة')
+        pending = self.data.pending_punches.get(self.employee.id, 0)
+        if pending:
+            result.append(f'بصمات بانتظار الموافقة لم تُحسب: {pending}')
+        return result
+
+    def details(self):
         return {
-            'additions': total_amount,
-            'deductions': deductions,
-            'details': attendance_details,
-            'notes': (
-                f"الفترة: {period_days} يوم | "
-                f"أيام كاملة: {attendance_details['full_days']}, "
-                f"أنصاف أيام: {attendance_details['half_days']}, "
-                f"أيام أونلاين: {attendance_details['online_days']}, "
-                f"غياب بعذر: {attendance_details['excused_absences']}, "
-                f"غياب بدون عذر: {attendance_details['unexcused_absences']}"
-            )
+            'absent_days': len(self.absent_dates),
+            'absent_dates': [d.isoformat() for d in self.absent_dates],
+            'absence_deducted_days': _days(self.deducted_days),
+            'absence_deductions': str(self.amount),
+            'leave_deducted_days': _days(self.leave_days),
+            'leave_deductions': str(self.leave_amount),
+            'days_without_data': [d.isoformat() for d in self.no_data_dates],
         }
 
-    except Exception as e:
-        raise Exception(f"Error in monthly system period calculation: {str(e)}")
 
-def calculate_production_system_period(employee, start_date, end_date):
+def _days(value):
+    return f"{Decimal(value):.2f}".rstrip('0').rstrip('.')
+
+
+def _date_range(start_date, end_date):
+    for offset in range((end_date - start_date).days + 1):
+        yield start_date + timedelta(days=offset)
+
+
+def calculate_monthly_system_period(employee, start_date, end_date, data):
+    """النظام الشهري: الراتب كامل، ويُخصم منه الغياب وأنصاف الأيام"""
+    if not data.settings.use_attendance:
+        raise ValueError('حساب النظام الشهري يحتاج تفعيل use_attendance في إعدادات PAYROLL')
+
+    records = {r.date: r for r in data.monthly.get(employee.id, [])}
+    punches = data.attendances.get(employee.id, {})
+    shift = data.shifts.get(employee.shift_id)
+    absence = AbsenceCounter(employee, data)
+    counts = dict.fromkeys(
+        ('full_days', 'half_days', 'online_days', 'excused_absences', 'unexcused_absences', 'missing_days',
+         'holiday_days', 'leave_days'), 0)
+
+    for day in _date_range(start_date, end_date):
+        record = records.get(day)
+        kind = record.attendance_type if record else None
+
+        if kind == AttendanceTypeEnum.FULL_DAY or (kind is None and day in punches):
+            counts['full_days'] += 1
+            continue
+        if kind == AttendanceTypeEnum.HALF_DAY:
+            counts['half_days'] += 1
+            absence.deduct(day, Decimal('0.5'))
+            continue
+        if kind == AttendanceTypeEnum.ONLINE_DAY:
+            counts['online_days'] += 1
+            absence.deduct(day, Decimal('0.5'))
+            continue
+
+        # بلا حضور: العطل والإجازات لا تُخصم، وبلا وردية الجمعة والسبت عطلة (مثل تقارير الحضور)
+        working_day = data.schedule(shift, day)[0] if shift else day.weekday() not in (4, 5)
+        if not working_day:
+            continue
+        holiday = data.holiday(employee, day)
+        if holiday:
+            counts['holiday_days'] += 1
+            if holiday.is_paid is False:
+                absence.deduct(day, Decimal('1'))
+            continue
+        if any(leave.leave_type == 'daily_leave' for leave in _leaves_on(employee, day, data)):
+            counts['leave_days'] += 1
+            absence.on_leave(day)
+            continue
+        if kind == AttendanceTypeEnum.ABSENT and record.is_excused_absence:
+            counts['excused_absences'] += 1
+            absence.deduct(day, Decimal('1'))
+            continue
+
+        before = len(absence.absent_dates)
+        absence.absent(day)
+        if len(absence.absent_dates) > before:
+            counts['unexcused_absences'] += 1
+            if kind is None:
+                counts['missing_days'] += 1
+
+    present_days = counts['full_days'] + counts['half_days'] + counts['online_days']
+    period_days = (end_date - start_date).days + 1
+    absence.cap(prorate(absence.salary, start_date, end_date, data.settings))
+    deductions = absence.amount + absence.leave_amount
+    return {
+        'additions': Decimal('0'),
+        'deductions': deductions,
+        'warnings': absence.warnings(present_days),
+        'details': {
+            **counts,
+            **absence.details(),
+            'period_days': period_days,
+            'daily_rate': str(daily_amount(absence.salary, end_date, data.settings)),
+            'total_deductions': str(deductions),
+        },
+        'notes': (
+            f"الفترة: {period_days} يوم | "
+            f"أيام كاملة: {counts['full_days']}, "
+            f"أنصاف أيام: {counts['half_days']}, "
+            f"أيام أونلاين: {counts['online_days']}, "
+            f"غياب بعذر: {counts['excused_absences']}, "
+            f"غياب بدون عذر: {counts['unexcused_absences']}, "
+            f"خصم الغياب: {_money(absence.amount)}"
+            + (f", خصم الإجازات: {_money(absence.leave_amount)}" if absence.leave_amount else "")
+        )
+    }
+
+
+def _leaves_on(employee, day, data):
+    return [x for x in data.leaves.get(employee.id, []) if x.start_date <= day <= (x.end_date or x.start_date)]
+
+
+def calculate_production_system_period(employee, start_date, end_date, data):
     """حساب راتب نظام الإنتاج لفترة محددة"""
     try:
         # جلب سجلات الإنتاج للفترة المحددة
-        production_records = ProductionMonitoring.query.filter(
-            ProductionMonitoring.employee_id == employee.id,
-            ProductionMonitoring.date.between(start_date, end_date)
-        ).all()
+        production_records = data.production.get(employee.id, [])
 
         # تهيئة المتغيرات للحساب
         total_production_value = Decimal('0')
@@ -642,285 +728,178 @@ def calculate_production_system_period(employee, start_date, end_date):
         raise Exception(f"Error in production system period calculation: {str(e)}")
 
 
-def calculate_shift_system_period(employee, start_date, end_date):
-    """حساب راتب نظام الورديات لفترة محددة مع دعم الإجازات المعتمدة"""
-    try:
-        # التحقق من وجود المسمى الوظيفي
-        if not employee.job_title:
-            return {
-                'additions': Decimal('0'),
-                'deductions': Decimal('0'),
-                'details': {},
-                'notes': "لا يوجد مسمى وظيفي للموظف"
-            }
+def calculate_shift_system_period(employee, start_date, end_date, data):
+    """نظام الورديات: الراتب كامل، يُخصم منه الغياب والتأخير ويُضاف الإضافي"""
+    settings = data.settings
+    shift = data.shifts.get(employee.shift_id)
+    if not shift:
+        return {
+            'additions': Decimal('0'),
+            'deductions': Decimal('0'),
+            'details': {},
+            'warnings': ['لا توجد وردية محددة للموظف: لم يُحسب الغياب'] if settings.use_attendance else [],
+            'notes': "لا توجد وردية محددة للموظف"
+        }
 
-        # التحقق من وجود الوردية
-        shift = None
-        if hasattr(employee, 'shift_id') and employee.shift_id:
-            shift = Shift.query.get(employee.shift_id)
-        
-        if not shift:
-            return {
-                'additions': Decimal('0'),
-                'deductions': Decimal('0'),
-                'details': {},
-                'notes': "لا توجد وردية محددة للموظف"
-            }
+    job_title = employee.job_title
+    allowed_break_minutes = convert_time_to_minutes(job_title.allowed_break_time or "00:00")
+    overtime_hour_value = Decimal(str(job_title.overtime_hour_value or 0))
+    delay_minute_value = Decimal(str(job_title.delay_minute_value or 0))
 
-        # جلب سجلات الحضور للفترة المحددة
-        attendances = (Attendance.query
-            .filter(
-                Attendance.empId == employee.id,
-                Attendance.checkInTime.isnot(None),
-                Attendance.createdAt.between(start_date, end_date)
-            )
-            .order_by(Attendance.createdAt, Attendance.checkInTime)
-            .all())
+    monthly_salary = Decimal(str(employee.salary or 0))
+    if settings.use_attendance:
+        daily_rate = daily_amount(monthly_salary, end_date, settings)
+    else:
+        daily_rate = Decimal(str(employee.daily_rate)) if employee.daily_rate else monthly_salary / Decimal('30')
 
-        # جلب الإجازات المعتمدة للفترة المحددة
-        from app.models.leave import Leave
-        approved_leaves = Leave.get_employee_leaves_for_period(employee.id, start_date, end_date)
+    punches = data.attendances.get(employee.id, {})
+    absence = AbsenceCounter(employee, data)
+    totals = dict.fromkeys(('working_minutes', 'overtime_minutes', 'delay_minutes', 'excess_break_minutes'), 0)
+    total_approved_leave_value = Decimal('0')
+    working_days = present_days = leave_days = holiday_days = off_days_worked = missing_checkouts = 0
+    daily_records = []
+    leave_summary = []
 
-        # إنشاء مصفوفة الإجازات مفهرسة بالتاريخ
-        leaves_dict = {}
-        for leave in approved_leaves:
-            current_date = leave.start_date
-            end_leave_date = leave.end_date or leave.start_date
-            
-            while current_date <= end_leave_date and current_date <= end_date:
-                if current_date >= start_date:
-                    if current_date not in leaves_dict:
-                        leaves_dict[current_date] = []
-                    leaves_dict[current_date].append(leave)
-                current_date += timedelta(days=1)
+    for day in _date_range(start_date, end_date):
+        is_working_day, day_start, day_end = data.schedule(shift, day)
+        day_punches = punches.get(day, [])
+        record = {
+            'date': day.isoformat(), 'day_name': get_day_name_english(day), 'is_working_day': is_working_day,
+            'working_minutes': 0, 'overtime_minutes': 0, 'delay_minutes': 0,
+            'break_minutes': 0, 'excess_break_minutes': 0,
+        }
+        daily_records.append(record)
 
-        # جلب إعدادات المسمى الوظيفي
-        job_title = employee.job_title
-        allowed_break_minutes = convert_time_to_minutes(job_title.allowed_break_time or "00:00")
-        overtime_hour_value = Decimal(str(job_title.overtime_hour_value or 0))
-        delay_minute_value = Decimal(str(job_title.delay_minute_value or 0))
+        if not is_working_day:
+            record['notes'] = 'يوم غير عمل حسب الوردية'
+            if day_punches:
+                off_days_worked += 1
+                record['notes'] += ' - يوجد حضور'
+            continue
 
-        # حساب القيمة اليومية للموظف
-        if hasattr(employee, 'daily_rate') and employee.daily_rate:
-            daily_rate = Decimal(str(employee.daily_rate))
-        else:
-            monthly_salary = Decimal(str(employee.salary or 0))
-            daily_rate = monthly_salary / Decimal('30')
+        working_days += 1
+        record['scheduled_start'] = day_start.strftime('%H:%M')
+        record['scheduled_end'] = day_end.strftime('%H:%M')
 
-        # تجميع السجلات حسب اليوم
-        daily_records = {}
-        for attendance in attendances:
-            try:
-                if attendance.checkInTime:
-                    if isinstance(attendance.checkInTime, datetime):
-                        date = attendance.checkInTime.date()
-                    else:
-                        continue
+        # الإجازات المعتمدة: اليوم ضمن الراتب أصلاً فلا يُضاف، وقد يُخصم حسب leave_deduction_days
+        # (السلوك القديم فقط كان يضيف قيمتها فوق الراتب الكامل)
+        leaves = _leaves_on(employee, day, data)
+        on_daily_leave = any(x.leave_type == 'daily_leave' for x in leaves)
+        leave_hours = sum(x.hours or 0 for x in leaves if x.leave_type == 'hourly_leave')
+        for leave in leaves:
+            hours = None if leave.leave_type == 'daily_leave' else (leave.hours or 0)
+            value = daily_rate if hours is None else daily_rate / Decimal('8') * hours
+            if not settings.use_attendance:
+                total_approved_leave_value += value
+            leave_summary.append({
+                'date': day.isoformat(), 'leave_type': leave.leave_type, 'hours': hours,
+                'transaction_id': leave.transaction_id, 'value': str(value), 'reason': leave.reason,
+            })
+        record['approved_leave_hours'] = leave_hours
 
-                    if start_date <= date <= end_date:
-                        if date not in daily_records:
-                            daily_records[date] = []
-                        daily_records[date].append(attendance)
-            except Exception as e:
-                print(f"Error processing attendance record: {str(e)}")
-                continue
+        if not settings.use_attendance:
+            continue
 
-        # متغيرات لتجميع النتائج
-        total_working_minutes = 0
-        total_overtime_minutes = 0
-        total_delay_minutes = 0
-        total_excess_break_minutes = 0
-        total_approved_leave_value = Decimal('0')  # قيمة الإجازات المعتمدة
-        period_details = []
-        leave_summary = []
+        holiday = data.holiday(employee, day)
+        if holiday:
+            holiday_days += 1
+            record['notes'] = f'عطلة: {holiday.name}'
+            if day_punches:
+                present_days += 1
+            elif holiday.is_paid is False:
+                absence.deduct(day, Decimal('1'))
+                record['notes'] += ' (غير مدفوعة)'
+            continue
 
-        # معالجة كل يوم على حدة
-        current_date = start_date
-        while current_date <= end_date:
-            try:
-                day_name = get_day_name_english(current_date)
+        if on_daily_leave:
+            leave_days += 1
+            absence.on_leave(day)
+            record['notes'] = 'إجازة يومية معتمدة'
+            continue
 
-                # جدول اليوم الفعّال (يحترم التناوب الأسبوعي إن وُجد)
-                is_working_day, day_start_time, day_end_time = shift.get_schedule_for_date(current_date)
+        covered = Decimal(leave_hours * 60) / Decimal(calculate_day_duration_minutes(day_start, day_end))
+        if covered:
+            absence.on_leave(day, covered)
 
-                if not is_working_day:
-                    period_details.append({
-                        'date': current_date.strftime('%Y-%m-%d'),
-                        'day_name': day_name,
-                        'is_working_day': False,
-                        'working_minutes': 0,
-                        'overtime_minutes': 0,
-                        'delay_minutes': 0,
-                        'break_minutes': 0,
-                        'excess_break_minutes': 0,
-                        'notes': 'يوم غير عمل حسب الوردية'
-                    })
-                    current_date += timedelta(days=1)
-                    continue
+        if not day_punches:
+            record['notes'] = absence.absent(day, covered)
+            continue
 
-                if not day_start_time or not day_end_time:
-                    period_details.append({
-                        'date': current_date.strftime('%Y-%m-%d'),
-                        'day_name': day_name,
-                        'is_working_day': True,
-                        'working_minutes': 0,
-                        'overtime_minutes': 0,
-                        'delay_minutes': 0,
-                        'break_minutes': 0,
-                        'excess_break_minutes': 0,
-                        'notes': 'أوقات العمل غير محددة لهذا اليوم'
-                    })
-                    current_date += timedelta(days=1)
-                    continue
+        present_days += 1
+        result = process_shift_day(
+            day_punches, day_start, day_end,
+            data.grace_minutes(shift, day, 'check_in'),
+            data.grace_minutes(shift, day, 'check_out'),
+            allowed_break_minutes, leave_hours * 60,
+        )
+        record.update(result)
+        missing_checkouts += result['missing_checkout']
+        for key in totals:
+            totals[key] += result[key]
 
-                # التحقق من وجود إجازة معتمدة لهذا اليوم
-                day_leaves = leaves_dict.get(current_date, [])
-                day_leave_hours = 0
-                leave_notes = []
-                
-                for leave in day_leaves:
-                    if leave.leave_type == 'daily_leave':
-                        # إجازة يومية - احسب قيمة اليوم كاملاً
-                        total_approved_leave_value += daily_rate
-                        leave_notes.append(f'إجازة يومية معتمدة - معاملة {leave.transaction_id}')
-                        leave_summary.append({
-                            'date': current_date.strftime('%Y-%m-%d'),
-                            'leave_type': 'daily_leave',
-                            'transaction_id': leave.transaction_id,
-                            'value': str(daily_rate),
-                            'reason': leave.reason
-                        })
-                    elif leave.leave_type == 'hourly_leave':
-                        # إجازة ساعية - احسب قيمة الساعات
-                        leave_hours = leave.hours or 0
-                        hourly_rate = daily_rate / Decimal('8')  # افتراض 8 ساعات عمل يومياً
-                        leave_value = hourly_rate * Decimal(str(leave_hours))
-                        total_approved_leave_value += leave_value
-                        day_leave_hours += leave_hours
-                        leave_notes.append(f'إجازة ساعية {leave_hours} ساعة - معاملة {leave.transaction_id}')
-                        leave_summary.append({
-                            'date': current_date.strftime('%Y-%m-%d'),
-                            'leave_type': 'hourly_leave',
-                            'hours': leave_hours,
-                            'transaction_id': leave.transaction_id,
-                            'value': str(leave_value),
-                            'reason': leave.reason
-                        })
+    # معامل الإضافي للموظف: 0 = بدون أجر إضافي حتى لو وُجدت دقائق إضافي
+    overtime_value = Decimal(totals['overtime_minutes']) / Decimal('60') * overtime_hour_value
+    if employee.overtime_multiplier is not None and Decimal(str(employee.overtime_multiplier)) == 0:
+        overtime_value = Decimal('0')
+    delay_deductions = Decimal(totals['delay_minutes']) * delay_minute_value
+    break_deductions = Decimal(totals['excess_break_minutes']) * delay_minute_value
+    absence.cap(prorate(monthly_salary, start_date, end_date, settings))
 
-                # معالجة سجلات الحضور لهذا اليوم
-                day_attendances = daily_records.get(current_date, [])
-                
-                if day_attendances:
-                    from app.models.shift_exception import (
-                        resolve_check_in_grace_minutes,
-                        resolve_check_out_grace_minutes,
-                    )
-                    grace_in, open_in, _ = resolve_check_in_grace_minutes(shift, current_date)
-                    grace_out, open_out, _ = resolve_check_out_grace_minutes(shift, current_date)
-                    # استثناء مفتوح = سماحية كبيرة جداً عملياً (لا تأخير/خروج مبكر)
-                    effective_delay = 24 * 60 if open_in else (grace_in or 0)
-                    effective_exit = 24 * 60 if open_out else (grace_out or 0)
+    period_days = (end_date - start_date).days + 1
+    warnings = []
+    notes = [f"الفترة: {period_days} يوم", f"أيام العمل: {working_days}"]
+    if settings.use_attendance:
+        warnings = absence.warnings(present_days)
+        if missing_checkouts:
+            warnings.append(f'أيام بلا بصمة خروج: {missing_checkouts}')
+        notes += [
+            f"أيام الحضور: {present_days}",
+            f"أيام الغياب: {len(absence.absent_dates)}",
+            f"خصم الغياب: {_money(absence.amount)}",
+        ]
+        if leave_days:
+            notes.append(f"أيام إجازة: {leave_days}")
+        if absence.leave_amount:
+            notes.append(f"خصم الإجازات: {_money(absence.leave_amount)}")
+        if holiday_days:
+            notes.append(f"عطل رسمية: {holiday_days}")
+        if off_days_worked:
+            notes.append(f"حضور في أيام العطلة: {off_days_worked}")
+        notes += [
+            f"ساعات العمل: {totals['working_minutes'] // 60}",
+            f"ساعات إضافي: {totals['overtime_minutes'] // 60}",
+            f"دقائق تأخير: {totals['delay_minutes']}",
+            f"دقائق استراحة زائدة: {totals['excess_break_minutes']}",
+        ]
+    elif total_approved_leave_value:
+        notes.append(f"قيمة الإجازات المعتمدة: {_money(total_approved_leave_value)}")
 
-                    # حساب الحضور مع مراعاة الإجازات الساعية واستثناءات الوردية
-                    day_result = process_shift_day_with_approved_leaves(
-                        day_attendances,
-                        day_start_time,
-                        day_end_time,
-                        effective_delay,
-                        effective_exit,
-                        allowed_break_minutes,
-                        day_leave_hours
-                    )
-                    
-                    total_working_minutes += day_result['working_minutes']
-                    total_overtime_minutes += day_result['overtime_minutes']
-                    total_delay_minutes += day_result['delay_minutes']
-                    total_excess_break_minutes += day_result['excess_break_minutes']
-                    
-                    period_details.append({
-                        'date': current_date.strftime('%Y-%m-%d'),
-                        'day_name': day_name,
-                        'is_working_day': True,
-                        'scheduled_start': day_start_time.strftime('%H:%M'),
-                        'scheduled_end': day_end_time.strftime('%H:%M'),
-                        'approved_leave_hours': day_leave_hours,
-                        'leave_notes': leave_notes,
-                        **day_result
-                    })
-                else:
-                    # لا توجد سجلات حضور
-                    if day_leaves:
-                        # يوجد إجازة معتمدة - لا يتم خصم شيء
-                        period_details.append({
-                            'date': current_date.strftime('%Y-%m-%d'),
-                            'day_name': day_name,
-                            'is_working_day': True,
-                            'scheduled_start': day_start_time.strftime('%H:%M'),
-                            'scheduled_end': day_end_time.strftime('%H:%M'),
-                            'working_minutes': 0,
-                            'overtime_minutes': 0,
-                            'delay_minutes': 0,
-                            'break_minutes': 0,
-                            'excess_break_minutes': 0,
-                            'approved_leave_hours': day_leave_hours,
-                            'leave_notes': leave_notes,
-                            'notes': f'إجازة معتمدة - {", ".join(leave_notes)}'
-                        })
-                    else:
-                        # غياب بدون إجازة معتمدة - لا يتم خصم شيء حسب النظام الحالي
-                        period_details.append({
-                            'date': current_date.strftime('%Y-%m-%d'),
-                            'day_name': day_name,
-                            'is_working_day': True,
-                            'scheduled_start': day_start_time.strftime('%H:%M'),
-                            'scheduled_end': day_end_time.strftime('%H:%M'),
-                            'working_minutes': 0,
-                            'overtime_minutes': 0,
-                            'delay_minutes': 0,
-                            'break_minutes': 0,
-                            'excess_break_minutes': 0,
-                            'notes': 'غياب بدون إجازة معتمدة - لا يوجد خصم'
-                        })
-
-            except Exception as e:
-                print(f"Error processing day {current_date}: {str(e)}")
-                
-            current_date += timedelta(days=1)
-
-        # حساب القيم المالية
-        # معامل الإضافي للموظف: 0 = بدون أجر إضافي حتى لو وُجدت دقائق إضافي
-        employee_ot_multiplier = employee.overtime_multiplier
-        if employee_ot_multiplier is not None and Decimal(str(employee_ot_multiplier)) == 0:
-            overtime_value = Decimal('0')
-        else:
-            overtime_value = (Decimal(str(total_overtime_minutes)) / Decimal('60')) * overtime_hour_value
-        delay_deductions = Decimal(str(total_delay_minutes)) * delay_minute_value
-        break_deductions = Decimal(str(total_excess_break_minutes)) * delay_minute_value
-        
-        # إجمالي الإضافات = الإضافي + قيمة الإجازات المعتمدة
-        total_additions = overtime_value + total_approved_leave_value
-        total_deductions = delay_deductions + break_deductions
-
-        period_days = (end_date - start_date).days + 1
-        working_days_count = len([d for d in period_details if d.get('is_working_day', False)])
-        
-        details = {
+    return {
+        'additions': overtime_value + total_approved_leave_value,
+        'deductions': absence.amount + absence.leave_amount + delay_deductions + break_deductions,
+        'warnings': warnings,
+        'details': {
             'period_info': {
                 'start_date': start_date.strftime('%Y-%m-%d'),
                 'end_date': end_date.strftime('%Y-%m-%d'),
                 'total_days': period_days,
-                'working_days': working_days_count
+                'working_days': working_days
             },
-            'total_working_minutes': total_working_minutes,
-            'total_overtime_minutes': total_overtime_minutes,
-            'total_delay_minutes': total_delay_minutes,
-            'total_excess_break_minutes': total_excess_break_minutes,
+            # بلا حساب من الحضور لا تُعرض أصفار توحي بأن الغياب حُسب
+            **({
+                'present_days': present_days,
+                'leave_days': leave_days,
+                'holiday_days': holiday_days,
+                'off_days_worked': off_days_worked,
+                **absence.details(),
+            } if settings.use_attendance else {}),
+            **{f'total_{key}': value for key, value in totals.items()},
             'overtime_value': str(overtime_value),
             'delay_deductions': str(delay_deductions),
             'break_deductions': str(break_deductions),
             'approved_leave_value': str(total_approved_leave_value),
             'daily_rate': str(daily_rate),
-            'daily_records': period_details,
+            'daily_records': daily_records,
             'leave_summary': leave_summary,
             'shift_info': {
                 'shift_name': shift.name,
@@ -928,181 +907,75 @@ def calculate_shift_system_period(employee, start_date, end_date):
                 'allowed_exit_minutes': shift.allowed_exit_minutes,
                 'allowed_break_minutes': allowed_break_minutes,
                 'daily_schedule': shift.daily_schedule,
-                'weekly_rotation_enabled': bool(getattr(shift, 'weekly_rotation_enabled', False)),
-                'alternate_daily_schedule': getattr(shift, 'alternate_daily_schedule', None),
-                'rotation_week_start_day': getattr(shift, 'rotation_week_start_day', 'saturday'),
+                'weekly_rotation_enabled': bool(shift.weekly_rotation_enabled),
+                'alternate_daily_schedule': shift.alternate_daily_schedule,
+                'rotation_week_start_day': shift.rotation_week_start_day,
                 'rotation_anchor_date': (
-                    shift.rotation_anchor_date.strftime('%Y-%m-%d')
-                    if getattr(shift, 'rotation_anchor_date', None) else None
+                    shift.rotation_anchor_date.strftime('%Y-%m-%d') if shift.rotation_anchor_date else None
                 ),
             }
-        }
+        },
+        'notes': " | ".join(notes[:1]) + " | " + ", ".join(notes[1:])
+    }
 
-        return {
-            'additions': total_additions,
-            'deductions': total_deductions,
-            'details': details,
-            'notes': (
-                f"الفترة: {period_days} يوم | "
-                f"أيام العمل: {working_days_count}, "
-                f"ساعات العمل: {total_working_minutes // 60}, "
-                f"ساعات إضافي: {total_overtime_minutes // 60}, "
-                f"دقائق تأخير: {total_delay_minutes}, "
-                f"دقائق استراحة زائدة: {total_excess_break_minutes}, "
-                f"قيمة الإجازات المعتمدة: {total_approved_leave_value}"
-            )
-        }
 
-    except Exception as e:
-        print(f"Error in shift period calculation: {str(e)}")
-        raise Exception(f"Error in shift system period calculation: {str(e)}")
+def process_shift_day(punches, day_start_time, day_end_time, grace_in, grace_out,
+                      allowed_break_minutes, leave_minutes):
+    """
+    تحليل بصمات يوم عمل واحد بالدقائق. يدعم الوردية الليلية (تنتهي في اليوم التالي)
+    والبصمة الناقصة (دخول بلا خروج أو العكس).
+    """
+    shift_start = time_to_minutes(day_start_time)
+    shift_minutes = calculate_day_duration_minutes(day_start_time, day_end_time)
+    shift_end = shift_start + shift_minutes
+    overnight = shift_end > 24 * 60
 
-def process_shift_day_with_approved_leaves(attendances, day_start_time, day_end_time, 
-                                         allowed_delay_minutes, allowed_exit_minutes, 
-                                         allowed_break_minutes, approved_leave_hours):
-    """معالجة سجلات الحضور ليوم واحد مع مراعاة الإجازات الساعية المعتمدة"""
-    try:
-        day_start_minutes = time_to_minutes(day_start_time)
-        day_end_minutes = time_to_minutes(day_end_time)
-        day_duration = day_end_minutes - day_start_minutes
-        
-        # تحويل ساعات الإجازة المعتمدة إلى دقائق
-        approved_leave_minutes = approved_leave_hours * 60
-        
-        working_periods = []
-        total_break_minutes = 0
-        first_check_in = None
-        last_check_out = None
+    def minutes(value):
+        if value is None:
+            return None
+        result = time_to_minutes(value)
+        # بصمة بعد منتصف الليل في وردية ليلية تتبع اليوم التالي
+        return result + 24 * 60 if overnight and result < shift_start - 12 * 60 else result
 
-        for i, attendance in enumerate(attendances):
-            if not attendance.checkInTime or not attendance.checkOutTime:
-                continue
+    check_ins, check_outs, periods = [], [], []
+    for punch in punches:
+        check_in, check_out = minutes(punch.checkInTime), minutes(punch.checkOutTime)
+        if check_in is not None and check_out is not None:
+            if check_out < check_in:
+                check_out += 24 * 60
+            periods.append((check_in, check_out))
+        if check_in is not None:
+            check_ins.append(check_in)
+        if check_out is not None:
+            check_outs.append(check_out)
 
-            check_in_minutes = time_to_minutes(attendance.checkInTime)
-            check_out_minutes = time_to_minutes(attendance.checkOutTime)
+    working_minutes = break_minutes = 0
+    previous_end = None
+    for period_start, period_end in sorted(periods):
+        if previous_end is not None:
+            break_minutes += max(0, period_start - previous_end)
+            period_start = max(period_start, previous_end)
+        working_minutes += max(0, period_end - period_start)
+        previous_end = max(previous_end or 0, period_end)
 
-            if first_check_in is None:
-                first_check_in = check_in_minutes
-            last_check_out = check_out_minutes
+    # بعد آخر دخول بلا خروج لا نعرف وقت الانصراف: لا يُحسب خروجاً مبكراً
+    missing_checkout = not check_outs or (bool(check_ins) and max(check_ins) > max(check_outs))
+    late = max(0, min(check_ins) - shift_start - grace_in) if check_ins else 0
+    early = 0 if missing_checkout else max(0, shift_end - max(check_outs) - grace_out)
+    delay_minutes = max(0, min(late + early, shift_minutes) - leave_minutes)
 
-            period_duration = check_out_minutes - check_in_minutes
-            if period_duration > 0:
-                working_periods.append({
-                    'start': check_in_minutes,
-                    'end': check_out_minutes,
-                    'duration': period_duration
-                })
-
-            # حساب فترات الاستراحة
-            if i < len(attendances) - 1 and attendances[i+1].checkInTime:
-                next_check_in = time_to_minutes(attendances[i+1].checkInTime)
-                break_duration = next_check_in - check_out_minutes
-                if break_duration > 0:
-                    total_break_minutes += break_duration
-
-        total_working_minutes = sum(period['duration'] for period in working_periods)
-        
-        # إضافة دقائق الإجازة المعتمدة لإجمالي العمل
-        effective_working_minutes = total_working_minutes + approved_leave_minutes
-        
-        # حساب التأخير (مع مراعاة الإجازات المعتمدة)
-        delay_minutes = max(0, first_check_in - day_start_minutes - allowed_delay_minutes) if first_check_in else 0
-        
-        # حساب الخروج المبكر
-        early_exit_minutes = max(0, day_end_minutes - last_check_out - allowed_exit_minutes) if last_check_out else 0
-        
-        # حساب الساعات الإضافية (بناءً على العمل الفعلي + الإجازة المعتمدة)
-        overtime_minutes = max(0, effective_working_minutes - day_duration)
-        
-        # حساب الاستراحة الزائدة
-        excess_break_minutes = max(0, total_break_minutes - allowed_break_minutes)
-
-        return {
-            'working_minutes': total_working_minutes,
-            'effective_working_minutes': effective_working_minutes,
-            'approved_leave_minutes': approved_leave_minutes,
-            'overtime_minutes': overtime_minutes,
-            'delay_minutes': delay_minutes + early_exit_minutes,
-            'break_minutes': total_break_minutes,
-            'excess_break_minutes': excess_break_minutes,
-            'periods': working_periods,
-            'first_check_in': minutes_to_time_str(first_check_in),
-            'last_check_out': minutes_to_time_str(last_check_out),
-            'notes': f'يوم عمل - عمل فعلي: {total_working_minutes} دقيقة + إجازة معتمدة: {approved_leave_minutes} دقيقة'
-        }
-
-    except Exception as e:
-        print(f"Error processing shift day with approved leaves: {str(e)}")
-        raise
-
-def process_shift_day_with_schedule(attendances, day_start_time, day_end_time, 
-                                   allowed_delay_minutes, allowed_exit_minutes, allowed_break_minutes):
-    """معالجة سجلات الحضور ليوم واحد مع جدولة محددة لذلك اليوم"""
-    try:
-        day_start_minutes = time_to_minutes(day_start_time)
-        day_end_minutes = time_to_minutes(day_end_time)
-        day_duration = day_end_minutes - day_start_minutes
-        
-        working_periods = []
-        total_break_minutes = 0
-        first_check_in = None
-        last_check_out = None
-
-        for i, attendance in enumerate(attendances):
-            if not attendance.checkInTime or not attendance.checkOutTime:
-                continue
-
-            check_in_minutes = time_to_minutes(attendance.checkInTime)
-            check_out_minutes = time_to_minutes(attendance.checkOutTime)
-
-            if first_check_in is None:
-                first_check_in = check_in_minutes
-            last_check_out = check_out_minutes
-
-            period_duration = check_out_minutes - check_in_minutes
-            if period_duration > 0:
-                working_periods.append({
-                    'start': check_in_minutes,
-                    'end': check_out_minutes,
-                    'duration': period_duration
-                })
-
-            # حساب فترات الاستراحة
-            if i < len(attendances) - 1 and attendances[i+1].checkInTime:
-                next_check_in = time_to_minutes(attendances[i+1].checkInTime)
-                break_duration = next_check_in - check_out_minutes
-                if break_duration > 0:
-                    total_break_minutes += break_duration
-
-        total_working_minutes = sum(period['duration'] for period in working_periods)
-        
-        # حساب التأخير بناء على وقت الدخول المحدد لهذا اليوم
-        delay_minutes = max(0, first_check_in - day_start_minutes - allowed_delay_minutes) if first_check_in else 0
-        
-        # حساب الخروج المبكر بناء على وقت الخروج المحدد لهذا اليوم
-        early_exit_minutes = max(0, day_end_minutes - last_check_out - allowed_exit_minutes) if last_check_out else 0
-        
-        # حساب الساعات الإضافية
-        overtime_minutes = max(0, total_working_minutes - day_duration)
-        
-        # حساب الاستراحة الزائدة
-        excess_break_minutes = max(0, total_break_minutes - allowed_break_minutes)
-
-        return {
-            'working_minutes': total_working_minutes,
-            'overtime_minutes': overtime_minutes,
-            'delay_minutes': delay_minutes + early_exit_minutes,
-            'break_minutes': total_break_minutes,
-            'excess_break_minutes': excess_break_minutes,
-            'periods': working_periods,
-            'first_check_in': minutes_to_time_str(first_check_in),
-            'last_check_out': minutes_to_time_str(last_check_out),
-            'notes': f'يوم عمل عادي - مجموع العمل: {total_working_minutes} دقيقة'
-        }
-
-    except Exception as e:
-        print(f"Error processing shift day with schedule: {str(e)}")
-        raise
+    return {
+        'working_minutes': working_minutes,
+        'overtime_minutes': max(0, working_minutes - shift_minutes),
+        'delay_minutes': delay_minutes,
+        'break_minutes': break_minutes,
+        'excess_break_minutes': max(0, break_minutes - allowed_break_minutes),
+        'missing_checkout': missing_checkout,
+        'periods': [{'start': s, 'end': e, 'duration': e - s} for s, e in sorted(periods)],
+        'first_check_in': minutes_to_time_str(min(check_ins) if check_ins else None),
+        'last_check_out': minutes_to_time_str(max(check_outs) if check_outs else None),
+        'notes': f'يوم عمل - عمل فعلي: {working_minutes} دقيقة'
+    }
 
 
 def get_day_name_english(date):
@@ -1112,201 +985,106 @@ def get_day_name_english(date):
 
 
 def calculate_day_duration_minutes(start_time, end_time):
-    """حساب مدة اليوم بالدقائق"""
-    start_minutes = time_to_minutes(start_time)
-    end_minutes = time_to_minutes(end_time)
-    return end_minutes - start_minutes
+    """مدة الوردية بالدقائق؛ إن انتهت قبل بدايتها فهي تمتد لليوم التالي"""
+    duration = time_to_minutes(end_time) - time_to_minutes(start_time)
+    return duration if duration > 0 else duration + 24 * 60
 
 
-def calculate_hourly_system_period(employee, start_date, end_date):
-    """حساب راتب نظام الساعات لفترة محددة"""
-    try:
-        # التحقق من وجود المهنة
-        if not employee.profession:
-            return {
-                'additions': Decimal('0'),
-                'deductions': Decimal('0'),
-                'details': {},
-                'notes': "لا توجد مهنة محددة للموظف"
-            }
+def calculate_hourly_system_period(employee, start_date, end_date, data):
+    """النظام الساعي: الأعلى بين أجر الساعات وأجر أيام الحضور"""
+    hourly_rate = Decimal(str(employee.profession.hourly_rate))
+    daily_rate = Decimal(str(employee.profession.daily_rate))
 
-        # جلب سجلات الحضور للفترة المحددة حسب checkInTime
-        attendances = (Attendance.query
-            .filter(
-                Attendance.empId == employee.id,
-                Attendance.checkInTime.isnot(None),
-                Attendance.createdAt.between(start_date, end_date)
-            )
-            .order_by(Attendance.createdAt, Attendance.checkInTime)
-            .all())
-
-        if not attendances:
-            return {
-                'additions': Decimal('0'),
-                'deductions': Decimal('0'),
-                'details': {
-                    'total_days': 0,
-                    'total_hours': 0,
-                    'total_amount_by_hours': Decimal('0'),
-                    'total_amount_by_days': Decimal('0'),
-                    'daily_records': [],
-                    'period_info': {
-                        'start_date': start_date.strftime('%Y-%m-%d'),
-                        'end_date': end_date.strftime('%Y-%m-%d'),
-                        'total_days': (end_date - start_date).days + 1
-                    }
-                },
-                'notes': "لا توجد سجلات حضور للفترة المحددة"
-            }
-
-        # جلب معدلات الأجور من المهنة
-        hourly_rate = Decimal(str(employee.profession.hourly_rate))
-        daily_rate = Decimal(str(employee.profession.daily_rate))
-
-        # تجميع السجلات حسب اليوم بناءً على checkInTime
-        daily_records = {}
-        for attendance in attendances:
-            try:
-                # استخراج التاريخ من checkInTime
-                if attendance.checkInTime:
-                    if isinstance(attendance.checkInTime, datetime):
-                        date = attendance.checkInTime.date()
-                    else:
-                        continue
-
-                    # التأكد من أن التاريخ ضمن الفترة المطلوبة
-                    if start_date <= date <= end_date:
-                        if date not in daily_records:
-                            daily_records[date] = []
-                        daily_records[date].append(attendance)
-            except Exception as e:
-                print(f"Error processing attendance record: {str(e)}")
+    period_details = []
+    total_hours = Decimal('0')
+    missing_checkouts = 0
+    for day, punches in sorted(data.attendances.get(employee.id, {}).items()):
+        if day < start_date:
+            continue
+        periods = []
+        day_hours = Decimal('0')
+        for punch in punches:
+            if not (punch.checkInTime and punch.checkOutTime):
+                missing_checkouts += 1
                 continue
-
-        # متغيرات لتجميع النتائج للفترة
-        total_working_hours = Decimal('0')
-        period_details = []
-        total_days = len(daily_records)
-
-        # معالجة كل يوم على حدة
-        for date, day_attendances in daily_records.items():
-            day_total_hours = Decimal('0')
-            day_records = []
-
-            # حساب ساعات العمل لكل فترة في اليوم
-            for attendance in day_attendances:
-                if attendance.checkInTime and attendance.checkOutTime:
-                    hours = calculate_hours_worked(attendance.checkInTime, attendance.checkOutTime)
-                    day_total_hours += hours
-                    day_records.append({
-                        'check_in': attendance.checkInTime.strftime('%H:%M'),
-                        'check_out': attendance.checkOutTime.strftime('%H:%M'),
-                        'hours': str(hours)
-                    })
-
-            # إضافة تفاصيل اليوم
-            day_amount_by_hours = day_total_hours * hourly_rate
-            period_details.append({
-                'date': date.strftime('%Y-%m-%d'),
-                'total_hours': str(day_total_hours),
-                'amount_by_hours': str(day_amount_by_hours),
-                'amount_by_day': str(daily_rate),
-                'periods': day_records
+            hours = calculate_hours_worked(punch.checkInTime, punch.checkOutTime)
+            day_hours += hours
+            periods.append({
+                'check_in': punch.checkInTime.strftime('%H:%M'),
+                'check_out': punch.checkOutTime.strftime('%H:%M'),
+                'hours': str(hours)
             })
-            total_working_hours += day_total_hours
+        period_details.append({
+            'date': day.isoformat(),
+            'total_hours': str(day_hours),
+            'amount_by_hours': str(day_hours * hourly_rate),
+            'amount_by_day': str(daily_rate),
+            'periods': periods
+        })
+        total_hours += day_hours
 
-        # حساب المبلغ الإجمالي
-        total_amount_by_hours = total_working_hours * hourly_rate
-        total_amount_by_days = Decimal(str(total_days)) * daily_rate
+    total_days = len(period_details)
+    amount_by_hours = total_hours * hourly_rate
+    amount_by_days = Decimal(total_days) * daily_rate
+    period_days = (end_date - start_date).days + 1
 
-        # اختيار المبلغ الأعلى بين الحساب بالساعات والحساب بالأيام
-        total_amount = max(total_amount_by_hours, total_amount_by_days)
-
-        period_days = (end_date - start_date).days + 1
-        
-        details = {
+    return {
+        'additions': max(amount_by_hours, amount_by_days),
+        'deductions': Decimal('0'),
+        'warnings': [f'سجلات ناقصة (دخول أو خروج) لم تُحسب ساعاتها: {missing_checkouts}'] if missing_checkouts else [],
+        'details': {
             'period_info': {
                 'start_date': start_date.strftime('%Y-%m-%d'),
                 'end_date': end_date.strftime('%Y-%m-%d'),
                 'total_days': period_days
             },
             'total_days': total_days,
-            'total_hours': str(total_working_hours),
+            'total_hours': str(total_hours),
             'hourly_rate': str(hourly_rate),
             'daily_rate': str(daily_rate),
-            'total_amount_by_hours': str(total_amount_by_hours),
-            'total_amount_by_days': str(total_amount_by_days),
+            'total_amount_by_hours': str(amount_by_hours),
+            'total_amount_by_days': str(amount_by_days),
             'daily_records': period_details
-        }
+        },
+        'notes': (
+            f"الفترة: {period_days} يوم | "
+            f"أيام العمل: {total_days}, "
+            f"ساعات العمل: {_money(total_hours)}, "
+            f"المبلغ حسب الساعات: {_money(amount_by_hours)}, "
+            f"المبلغ حسب الأيام: {_money(amount_by_days)}"
+        ) if total_days else "لا توجد سجلات حضور للفترة المحددة"
+    }
 
-        return {
-            'additions': total_amount,
-            'deductions': Decimal('0'),
-            'details': details,
-            'notes': (
-                f"الفترة: {period_days} يوم | "
-                f"أيام العمل: {total_days}, "
-                f"ساعات العمل: {total_working_hours}, "
-                f"المبلغ حسب الساعات: {total_amount_by_hours}, "
-                f"المبلغ حسب الأيام: {total_amount_by_days}"
-            )
-        }
 
-    except Exception as e:
-        print(f"Error in hourly system period calculation: {str(e)}")
-        raise Exception(f"Error in hourly system period calculation: {str(e)}")
-    
-def calculate_advances_period(employee, start_date, end_date):
-    """حساب السلف للفترة المحددة"""
-    try:
-        advances = Advance.query.filter(
-            Advance.employee_id == employee.id,
-            Advance.date.between(start_date, end_date)
-        ).all()
-
-        total_advances = sum(Decimal(str(advance.amount)) for advance in advances)
-        
-        advance_details = [{
+def calculate_advances_period(advances):
+    """مجموع السلف وتفاصيلها"""
+    total = sum((Decimal(str(advance.amount)) for advance in advances), Decimal('0'))
+    return {
+        'amount': total,
+        'details': [{
             'date': advance.date.strftime('%Y-%m-%d'),
             'amount': str(advance.amount),
             'document_number': advance.document_number,
             'notes': advance.notes
-        } for advance in advances]
-
-        return {
-            'amount': total_advances,
-            'details': advance_details,
-            'notes': f"إجمالي السلف للفترة: {total_advances}" if total_advances > 0 else ""
-        }
-
-    except Exception as e:
-        raise Exception(f"Error calculating advances for period: {str(e)}")
+        } for advance in advances],
+        'notes': f"إجمالي السلف للفترة: {_money(total)}" if total > 0 else ""
+    }
 
 
-def calculate_day_allowances_period(employee, start_date, end_date):
-    """حساب بدلات اليوم المحدد ضمن فترة الراتب (مرة واحدة بدون تقسيط شهري)"""
-    try:
-        rows = EmployeeDayAllowance.query.filter(
-            EmployeeDayAllowance.employee_id == employee.id,
-            EmployeeDayAllowance.allowance_date.between(start_date, end_date)
-        ).all()
-
-        total = sum(Decimal(str(row.amount or 0)) for row in rows)
-        details = [{
+def calculate_day_allowances_period(rows):
+    """بدلات اليوم المحدد (مرة واحدة بدون تقسيط شهري)"""
+    total = sum((Decimal(str(row.amount or 0)) for row in rows), Decimal('0'))
+    return {
+        'amount': total,
+        'details': [{
             'id': row.id,
-            'date': row.allowance_date.strftime('%Y-%m-%d') if row.allowance_date else None,
+            'date': row.allowance_date.strftime('%Y-%m-%d'),
             'name': row.name,
             'amount': str(row.amount or 0),
             'notes': row.notes,
-        } for row in rows]
-
-        return {
-            'amount': total,
-            'details': details,
-            'notes': f"بدلات ليوم محدد: {total}" if total > 0 else "",
-        }
-    except Exception as e:
-        raise Exception(f"Error calculating day allowances for period: {str(e)}")
+        } for row in rows],
+        'notes': f"بدلات ليوم محدد: {_money(total)}" if total > 0 else "",
+    }
 
 def create_basic_result_period(employee, basic_salary, allowances, additions, deductions, notes, start_date, end_date):
     """إنشاء نتيجة أساسية للراتب للفترة المحددة"""
@@ -1319,6 +1097,12 @@ def create_basic_result_period(employee, basic_salary, allowances, additions, de
         'fingerprint_id': employee.fingerprint_id,
         **_currency_fields(employee),
         'position': employee.job_title.title_name if employee.job_title else 'غير محدد',
+        'system_type': 'none',
+        'failed': True,
+        'warnings': ['تعذر حساب الراتب: الرقم المعروض هو الراتب الأساسي فقط'],
+        'system_details': {},
+        'dynamic_components': [],
+        'day_allowances': [],
         'basic_salary': str(basic_salary),
         'allowances': str(allowances),
         'additions': str(additions),
@@ -1417,13 +1201,8 @@ def update_shift_system_statistics(stats, salary_result):
         stats['total_delay_minutes'] += shift.get('total_delay_minutes', 0)
         stats['total_break_minutes'] += shift.get('total_excess_break_minutes', 0)
         
-        # إضافة إحصائيات خصومات الغياب
-        if 'absence_deductions' not in stats:
-            stats['total_absence_deductions'] = Decimal('0')
-            stats['absence_transactions_count'] = 0
-        
-        stats['total_absence_deductions'] += Decimal(str(shift.get('absence_deductions', '0')))
-        stats['absence_transactions_count'] += len(shift.get('absence_transactions', []))
+        stats['total_absence_deductions'] += Decimal(shift.get('absence_deductions', '0'))
+        stats['total_absent_days'] += shift.get('absent_days', 0)
 
 def format_decimal_values(statistics):
     """تنسيق القيم العشرية إلى نصوص"""
@@ -1443,64 +1222,6 @@ def format_system_statistics(systems_stats):
                         for k, v in sub_value.items():
                             if isinstance(v, Decimal):
                                 sub_value[k] = str(v)
-
-def process_shift_day(attendances, shift, allowed_break_minutes, delay_minute_value):
-    """معالجة سجلات الحضور ليوم واحد (نفس الدالة الأصلية)"""
-    try:
-        shift_start_minutes = time_to_minutes(shift.start_time)
-        shift_end_minutes = time_to_minutes(shift.end_time)
-        shift_duration = shift_end_minutes - shift_start_minutes
-        
-        working_periods = []
-        total_break_minutes = 0
-        first_check_in = None
-        last_check_out = None
-
-        for i, attendance in enumerate(attendances):
-            if not attendance.checkInTime or not attendance.checkOutTime:
-                continue
-
-            check_in_minutes = time_to_minutes(attendance.checkInTime)
-            check_out_minutes = time_to_minutes(attendance.checkOutTime)
-
-            if first_check_in is None:
-                first_check_in = check_in_minutes
-            last_check_out = check_out_minutes
-
-            period_duration = check_out_minutes - check_in_minutes
-            if period_duration > 0:
-                working_periods.append({
-                    'start': check_in_minutes,
-                    'end': check_out_minutes,
-                    'duration': period_duration
-                })
-
-            if i < len(attendances) - 1 and attendances[i+1].checkInTime:
-                next_check_in = time_to_minutes(attendances[i+1].checkInTime)
-                break_duration = next_check_in - check_out_minutes
-                if break_duration > 0:
-                    total_break_minutes += break_duration
-
-        total_working_minutes = sum(period['duration'] for period in working_periods)
-        delay_minutes = max(0, first_check_in - shift_start_minutes - shift.allowed_delay_minutes)
-        early_exit_minutes = max(0, shift_end_minutes - last_check_out - shift.allowed_exit_minutes) if last_check_out else 0
-        overtime_minutes = max(0, total_working_minutes - shift_duration)
-        excess_break_minutes = max(0, total_break_minutes - allowed_break_minutes)
-
-        return {
-            'working_minutes': total_working_minutes,
-            'overtime_minutes': overtime_minutes,
-            'delay_minutes': delay_minutes + early_exit_minutes,
-            'break_minutes': total_break_minutes,
-            'excess_break_minutes': excess_break_minutes,
-            'periods': working_periods,
-            'first_check_in': minutes_to_time_str(first_check_in),
-            'last_check_out': minutes_to_time_str(last_check_out)
-        }
-
-    except Exception as e:
-        print(f"Error processing shift day: {str(e)}")
-        raise
 
 def time_to_minutes(time_obj):
     """تحويل كائن الوقت إلى دقائق"""
@@ -1528,6 +1249,8 @@ def calculate_hours_worked(check_in, check_out):
         check_in_minutes = check_in.hour * 60 + check_in.minute
         check_out_minutes = check_out.hour * 60 + check_out.minute
         total_minutes = check_out_minutes - check_in_minutes
+        if total_minutes < 0:
+            total_minutes += 24 * 60  # الخروج بعد منتصف الليل
         return Decimal(str(total_minutes)) / Decimal('60')
     except Exception as e:
         print(f"Error calculating hours worked: {str(e)}")
@@ -2128,6 +1851,7 @@ def get_breakdown_details(salary_result, system_type):
             'أيام أونلاين': str(system_details.get('online_days', 0)),
             'غياب بعذر': str(system_details.get('excused_absences', 0)),
             'غياب بدون عذر': str(system_details.get('unexcused_absences', 0)),
+            'خصم الغياب': format_currency(system_details.get('total_deductions', 0)),
         }
     
     elif system_type == 'production' and system_details:
@@ -2142,6 +1866,14 @@ def get_breakdown_details(salary_result, system_type):
     
     elif system_type == 'shift' and system_details:
         details = {
+            **({
+                'أيام الحضور': str(system_details['present_days']),
+                'أيام الغياب': str(system_details['absent_days']),
+                'خصم الغياب': format_currency(system_details['absence_deductions']),
+            } if 'absent_days' in system_details else {}),
+            **({'خصم الإجازات': format_currency(system_details['leave_deductions'])}
+               if float(system_details.get('leave_deductions', 0)) else {}),
+            'قيمة اليوم': format_currency(system_details.get('daily_rate', 0)),
             'ساعات العمل': f"{system_details.get('total_working_minutes', 0) // 60} ساعة",
             'ساعات إضافية': f"{system_details.get('total_overtime_minutes', 0) // 60} ساعة",
             'دقائق التأخير': str(system_details.get('total_delay_minutes', 0)),
@@ -2363,14 +2095,19 @@ def generate_batch_payslips_html(user):
         payslips_html_parts = []
         errors = []
         
+        by_id = {}
+        for i in range(0, len(employee_ids), 1000):
+            by_id.update((e.id, e) for e in Employee.query.filter(Employee.id.in_(employee_ids[i:i + 1000])))
+        payroll_data = PayrollData(list(by_id.values()), start_date, end_date, get_settings())
+
         for emp_id in employee_ids:
             try:
-                employee = Employee.query.get(emp_id)
+                employee = by_id.get(emp_id)
                 if not employee:
                     errors.append(f"Employee {emp_id} not found")
                     continue
                 
-                salary_result = calculate_employee_salary_period(employee, start_date, end_date)
+                salary_result = calculate_employee_salary_period(employee, start_date, end_date, payroll_data)
                 
                 system_type = salary_result.get('system_type', 'none')
                 breakdown_details = get_breakdown_details(salary_result, system_type)
