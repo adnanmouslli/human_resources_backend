@@ -337,9 +337,23 @@ class SdiPayrollTest(PayrollBase):
         self.punch(self.worker, skip=d[:2])
         self.add(M.Leave(employee_id=self.worker.id, leave_type='daily_leave', start_date=d[0], end_date=d[1]),
                  M.Leave(employee_id=self.worker.id, leave_type='hourly_leave', start_date=d[3], hours=3))
+        daily, hourly = M.Leave.query.order_by(M.Leave.id)
         for days, net in ((0, 3100), (1, 2900 - Decimal(100) / 3), (2, 2700 - Decimal(200) / 3)):
-            self.app.config['PAYROLL'] = {**SDI, 'leave_deduction_days': days}
+            daily.deduction_days = hourly.deduction_days = days
+            db.session.commit()
             self.assertEqual(self.net(), round(net, 2))
+
+    def test_each_leave_has_its_own_deduction(self):
+        d = self.workdays()
+        self.punch(self.worker, skip=d[:4])
+        # مجانية، يوم بيوم، يوم بيومين، ثم غياب بلا إجازة
+        self.add(*[M.Leave(employee_id=self.worker.id, leave_type='daily_leave', start_date=d[n], end_date=d[n],
+                           deduction_days=n, reason=f'سبب {n}') for n in range(3)])
+        r = self.pay()
+        self.assertEqual(round(Decimal(r['net_salary']), 2), 3100 - 100 - 200 - 100)
+        self.assertEqual(self.lines(r), {'الغياب': (100, 1), 'الإجازات': (300, 2)})
+        items = r['breakdown']['deductions'][1]['items']
+        self.assertEqual([x['label'] for x in items], ['إجازة (1 يوم) - سبب 1', 'إجازة (2 يوم) - سبب 2'])
 
     def test_deductions_never_exceed_salary(self):
         self.punch(self.worker, days=self.workdays()[:1])
@@ -359,9 +373,17 @@ class SdiPayrollTest(PayrollBase):
         self.assertEqual(body['history'][0]['changed_by'], 'admin')
         self.assertEqual(self.net(), round(3100 - Decimal(3100) / 30 * 2, 2))    # يسري فوراً
 
-        for bad in ({}, {'period_start_day': 31}, {'use_attendance': 'yes'}, {'x': 1}, {'leave_deduction_days': 'a'}):
+        for bad in ({}, {'period_start_day': 31}, {'use_attendance': 'yes'}, {'x': 1}, {'absence_deduction_days': 'a'}):
             self.assertEqual(self.call('put', url, bad).status_code, 400, bad)
         self.assertEqual(len(self.call('get', url).get_json()['history']), 1)
+
+        # إعداد ملغى من واجهة قديمة أو صف محفوظ قبل الإلغاء: يُتجاهل بلا خطأ
+        db.session.add(M.PayrollSetting(values={**SDI, 'leave_deduction_days': 2}))
+        db.session.commit()
+        self.assertNotIn('leave_deduction_days', self.call('get', url).get_json()['values'])
+        r = self.call('put', url, {'leave_deduction_days': 1, 'absence_deduction_days': 1})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertNotIn('leave_deduction_days', M.PayrollSetting.query.order_by(M.PayrollSetting.id.desc()).first().values)
 
         self.admin.user_type = 'employee'
         db.session.commit()

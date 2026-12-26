@@ -4,6 +4,7 @@ from flask import Blueprint, request, jsonify
 from app import db
 from app.services import currency_service
 from app.utils import token_required
+from app.models.leave import parse_deduction_days
 from app.models.transaction import Transaction, TransactionApproval
 from app.models.user import User
 from app.models.employee import Employee
@@ -523,6 +524,17 @@ def approve_transaction(user, transaction_id):
 
         data = request.get_json(silent=True)
         notes = data.get('notes') if data else None
+
+        # خصم الإجازة يحدده الموافِق لا مقدّم الطلب؛ آخر من يحدده من الموافقين هو المعتمد
+        if (transaction.transaction_type in ('hourly_leave', 'daily_leave')
+                and data and data.get('deduction_days') is not None):
+            try:
+                deduction_days = parse_deduction_days(data['deduction_days'])
+            except ValueError as ve:
+                return jsonify({'message': str(ve)}), 400
+            details = transaction.get_details()
+            details['deduction_days'] = float(deduction_days)
+            transaction.set_details(details)
 
         # الموافقة (أو التحويل من رفض إلى موافقة)
         approval.approve(notes)

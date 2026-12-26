@@ -1,6 +1,20 @@
 from app import db
 from datetime import datetime, date, timedelta
+from decimal import Decimal, InvalidOperation
 from sqlalchemy import CheckConstraint
+
+def parse_deduction_days(value):
+    """كم يوم راتب يُخصم عن كل يوم إجازة (0 = مجانية). ValueError إن كانت القيمة غير صالحة."""
+    if value is None or value == '':
+        return Decimal('0')
+    try:
+        days = Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError('خصم الإجازة يجب أن يكون رقماً')
+    if isinstance(value, bool) or not days.is_finite() or not 0 <= days <= 10:
+        raise ValueError('خصم الإجازة يجب أن يكون بين 0 و 10 أيام')
+    return round(days, 2)
+
 
 class Leave(db.Model):
     """
@@ -34,6 +48,9 @@ class Leave(db.Model):
     # عدد الأيام (للإجازات اليومية)
     days = db.Column(db.Integer, nullable=True)
     
+    # كم يوم راتب يُخصم عن كل يوم إجازة: 0 = مجانية، 1 = يوم بيوم، 2 = يوم بيومين (الساعية بنسبة ساعاتها)
+    deduction_days = db.Column(db.Numeric(4, 2), nullable=False, default=0, server_default='0')
+
     # سبب الإجازة
     reason = db.Column(db.Text, nullable=True)
     
@@ -107,6 +124,7 @@ class Leave(db.Model):
             'leave_type': self.leave_type,
             'start_date': self.start_date.isoformat(),
             'reason': self.reason,
+            'deduction_days': float(self.deduction_days or 0),
             'notes': self.notes,
             'status': self.status,
             'transaction_id': self.transaction_id,

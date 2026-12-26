@@ -517,14 +517,13 @@ class AbsenceCounter:
         if amount:
             self.items.append(_item(day.isoformat(), f'{reason} ({_days(days)} يوم)', amount))
 
-    def on_leave(self, day, fraction=Decimal('1')):
-        """إجازة معتمدة: مجانية أو تُخصم حسب الإعداد. fraction: الجزء من اليوم (الساعية)."""
-        days = self.data.settings.leave_deduction_days * min(fraction, Decimal('1'))
+    def on_leave(self, day, days, reason=None):
+        """إجازة معتمدة. days: كم يوم راتب يُخصم عنها في هذا اليوم (0 = مجانية)."""
         self.leave_days += days
         amount = daily_amount(self.salary, day, self.data.settings) * days
         self.leave_amount += amount
         if amount:
-            self.leave_items.append(_item(day.isoformat(), f'إجازة ({_days(days)} يوم)', amount))
+            self.leave_items.append(_item(day.isoformat(), _join(f'إجازة ({_days(days)} يوم)', reason), amount))
 
     def cap(self, limit):
         """الغياب والإجازات معاً لا يتجاوزان راتب الفترة (مع خصم يومين عن كل يوم مثلاً)."""
@@ -626,9 +625,10 @@ def calculate_monthly_system_period(employee, start_date, end_date, data):
             if holiday.is_paid is False:
                 absence.deduct(day, Decimal('1'), 'عطلة غير مدفوعة')
             continue
-        if any(leave.leave_type == 'daily_leave' for leave in _leaves_on(employee, day, data)):
+        leave = _daily_leave(_leaves_on(employee, day, data))
+        if leave:
             counts['leave_days'] += 1
-            absence.on_leave(day)
+            absence.on_leave(day, leave.deduction_days, leave.reason)
             continue
         if kind == AttendanceTypeEnum.ABSENT and record.is_excused_absence:
             counts['excused_absences'] += 1
@@ -669,6 +669,11 @@ def calculate_monthly_system_period(employee, start_date, end_date, data):
             + (f", خصم الإجازات: {_money(absence.leave_amount)}" if absence.leave_amount else "")
         )
     }
+
+
+def _daily_leave(leaves):
+    """الإجازة اليومية من إجازات اليوم؛ عند تداخل إجازتين تُعتمد الأعلى خصماً."""
+    return max((x for x in leaves if x.leave_type == 'daily_leave'), key=lambda x: x.deduction_days, default=None)
 
 
 def _leaves_on(employee, day, data):
@@ -849,11 +854,12 @@ def calculate_shift_system_period(employee, start_date, end_date, data):
         record['scheduled_start'] = day_start.strftime('%H:%M')
         record['scheduled_end'] = day_end.strftime('%H:%M')
 
-        # الإجازات المعتمدة: اليوم ضمن الراتب أصلاً فلا يُضاف، وقد يُخصم حسب leave_deduction_days
+        # الإجازات المعتمدة: اليوم ضمن الراتب أصلاً فلا يُضاف، وقد يُخصم حسب deduction_days لكل إجازة
         # (السلوك القديم فقط كان يضيف قيمتها فوق الراتب الكامل)
         leaves = _leaves_on(employee, day, data)
-        on_daily_leave = any(x.leave_type == 'daily_leave' for x in leaves)
-        leave_hours = sum(x.hours or 0 for x in leaves if x.leave_type == 'hourly_leave')
+        daily_leave = _daily_leave(leaves)
+        hourly_leaves = [x for x in leaves if x.leave_type == 'hourly_leave']
+        leave_hours = sum(x.hours or 0 for x in hourly_leaves)
         for leave in leaves:
             hours = None if leave.leave_type == 'daily_leave' else (leave.hours or 0)
             value = daily_rate if hours is None else daily_rate / Decimal('8') * hours
@@ -879,15 +885,18 @@ def calculate_shift_system_period(employee, start_date, end_date, data):
                 record['notes'] += ' (غير مدفوعة)'
             continue
 
-        if on_daily_leave:
+        if daily_leave:
             leave_days += 1
-            absence.on_leave(day)
+            absence.on_leave(day, daily_leave.deduction_days, daily_leave.reason)
             record['notes'] = 'إجازة يومية معتمدة'
             continue
 
-        covered = Decimal(leave_hours * 60) / Decimal(calculate_day_duration_minutes(day_start, day_end))
-        if covered:
-            absence.on_leave(day, covered)
+        day_hours = Decimal(calculate_day_duration_minutes(day_start, day_end)) / 60
+        covered = leave_hours / day_hours
+        for leave in hourly_leaves:
+            # بنسبة ساعاتها من اليوم، ومجموع الساعات لا يتجاوز يوماً كاملاً
+            share = (leave.hours or 0) / max(day_hours, Decimal(leave_hours))
+            absence.on_leave(day, leave.deduction_days * share, _join(f'{leave.hours} ساعة', leave.reason))
 
         if not day_punches:
             record['notes'] = absence.absent(day, covered)

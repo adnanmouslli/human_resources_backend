@@ -1,7 +1,7 @@
 from flask import Blueprint, request, jsonify
 from app import db
 from app.utils import token_required
-from app.models.leave import Leave
+from app.models.leave import Leave, parse_deduction_days
 from app.models.user import User
 from app.models.employee import Employee
 from app.services.employee_notifications import notify_leave_added
@@ -36,6 +36,7 @@ def _sync_transaction_details_from_leave(leave):
     if not leave.transaction_id or not leave.transaction:
         return
     details = leave.transaction.get_details() or {}
+    details['deduction_days'] = float(leave.deduction_days or 0)
     if leave.leave_type == 'daily_leave':
         details['start_date'] = leave.start_date.isoformat() if leave.start_date else None
         details['end_date'] = leave.end_date.isoformat() if leave.end_date else None
@@ -148,6 +149,11 @@ def create_leave(user):
         if not current_user.is_super_admin():
             return jsonify({'message': 'ليس لديك صلاحية لإنشاء إجازات مباشرة'}), 403
 
+        try:
+            deduction_days = parse_deduction_days(data.get('deduction_days'))
+        except ValueError as ve:
+            return jsonify({'message': str(ve)}), 400
+
         # ——— إجازة يومية: دعم نطاق واحد أو عدة نطاقات متفرقة بنفس الطلب ———
         if data['leave_type'] == 'daily_leave':
             try:
@@ -163,6 +169,7 @@ def create_leave(user):
                     start_date=rng['start_date'],
                     end_date=rng['end_date'],
                     days=rng['days'],
+                    deduction_days=deduction_days,
                     reason=data['reason'],
                     notes=data.get('notes') or None,
                     status=data.get('status') or 'active',
@@ -205,6 +212,7 @@ def create_leave(user):
             'leave_type': data['leave_type'],
             'start_date': _parse_leave_date(data['start_date'], 'start_date'),
             'reason': data['reason'],
+            'deduction_days': deduction_days,
             'notes': data.get('notes') or None,
             'status': data.get('status') or 'active',
             'transaction_id': None,
@@ -278,6 +286,15 @@ def update_leave(user, leave_id):
             leave.reason = reason
         if 'notes' in data:
             leave.notes = data['notes']
+        if 'deduction_days' in data:
+            try:
+                deduction_days = parse_deduction_days(data['deduction_days'])
+            except ValueError as ve:
+                return jsonify({'message': str(ve)}), 400
+            if (deduction_days != leave.deduction_days and not current_user.is_super_admin()
+                    and leave.employee_id == current_user.employee_id):
+                return jsonify({'message': 'لا يمكنك تعديل خصم إجازتك بنفسك'}), 403
+            leave.deduction_days = deduction_days
         if 'status' in data and data['status'] in ['active', 'cancelled', 'expired']:
             leave.status = data['status']
 

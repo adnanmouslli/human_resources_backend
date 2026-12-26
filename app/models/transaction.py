@@ -380,7 +380,7 @@ class Transaction(db.Model):
                 db.session.add(penalty)
                 
             elif self.transaction_type in ['hourly_leave', 'daily_leave']:
-                from app.models.leave import Leave
+                from app.models.leave import Leave, parse_deduction_days
 
                 # السبب اختياري عند الإنشاء؛ لا نمنع الاعتماد بسبب فراغه
                 reason = (details.get('reason') or self.notes or '').strip() or None
@@ -391,6 +391,8 @@ class Transaction(db.Model):
                     'transaction_id': self.id,
                     'reason': reason,
                     'notes': self.notes,
+                    # يحدده الموافِق (approve_transaction)؛ بلا تحديد = مجانية
+                    'deduction_days': parse_deduction_days(details.get('deduction_days')),
                     'status': 'active'
                 }
                 

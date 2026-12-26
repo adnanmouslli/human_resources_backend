@@ -216,6 +216,23 @@ def create_app():
         except Exception as e:
             app.logger.warning(f'employees: تعذر إضافة عمود currency: {e}')
 
+        # الإجازات: كم يوم راتب يُخصم عن كل يوم إجازة (0 = مجانية) — آمن للتكرار
+        try:
+            from sqlalchemy import inspect, text
+            table = 'leaves'
+            inspector = inspect(db.engine)
+            if inspector.has_table(table):
+                cols = {c['name'] for c in inspector.get_columns(table)}
+                if 'deduction_days' not in cols:
+                    constraint = 'CONSTRAINT DF_leaves_deduction_days ' if db.engine.dialect.name == 'mssql' else ''
+                    with db.engine.begin() as conn:
+                        conn.execute(text(
+                            f"ALTER TABLE {table} ADD deduction_days NUMERIC(4,2) NOT NULL {constraint}DEFAULT 0"
+                        ))
+                    app.logger.info(f'{table}: أُضيف عمود deduction_days')
+        except Exception as e:
+            app.logger.warning(f'leaves: تعذر إضافة عمود deduction_days: {e}')
+
         # الموظفين: إعدادات حد السلف (نسبة/ثابت + فترة) — آمن للتكرار
         try:
             from sqlalchemy import inspect, text

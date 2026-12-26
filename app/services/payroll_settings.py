@@ -24,9 +24,6 @@ DEFAULTS = {
     'use_attendance': False,
     # كم يوم راتب يُخصم عن كل يوم غياب بلا إجازة (1 = اليوم نفسه، 2 = يومان، 0 = بلا خصم)
     'absence_deduction_days': 1,
-    # كم يوم راتب يُخصم عن كل يوم إجازة معتمدة (0 = مجانية، 1 = يوم بيوم، 2 = يوم بيومين)
-    # الإجازة الساعية بنسبة ساعاتها من الوردية
-    'leave_deduction_days': 0,
     # خصم دقائق التأخير والخروج المبكر والاستراحة الزائدة (بقيمة الدقيقة في المسمى الوظيفي)
     'deduct_delays': True,
     # إدخال المكافآت والجزاءات المسجلة ضمن الفترة في الراتب
@@ -39,14 +36,23 @@ DEFAULTS = {
     'skip_employees_without_fingerprint': True,
 }
 
+# إعدادات أُلغيت وقد تبقى في صفوف محفوظة أو واجهة قديمة: تُتجاهل.
+# خصم الإجازة صار يُحدد على كل إجازة (Leave.deduction_days)
+_RETIRED = {'leave_deduction_days'}
+
 PayrollSettings = namedtuple('PayrollSettings', list(DEFAULTS))
 
 
 _FLAGS = [key for key, value in DEFAULTS.items() if isinstance(value, bool)]
 
 
+def _without_retired(raw):
+    return {key: value for key, value in raw.items() if key not in _RETIRED}
+
+
 def parse(raw):
     """قيم خام → PayrollSettings. قيمة غير صالحة = خطأ واضح بدل رواتب خاطئة بصمت."""
+    raw = _without_retired(raw)
     unknown = set(raw) - set(DEFAULTS)
     if unknown:
         raise ValueError(f"إعدادات رواتب غير معروفة: {', '.join(sorted(unknown))}")
@@ -61,13 +67,12 @@ def parse(raw):
     if basis not in ('period', 'end_month') and not fixed:
         raise ValueError('قسمة الراتب: أيام الدورة، أو أيام شهر نهايتها، أو رقم صحيح بين 1 و 31')
 
-    for key, label in (('absence_deduction_days', 'الغياب'), ('leave_deduction_days', 'الإجازة')):
-        try:
-            values[key] = Decimal(str(values[key]))
-        except InvalidOperation:
-            raise ValueError(f'خصم يوم {label} يجب أن يكون رقماً')
-        if not values[key].is_finite() or not 0 <= values[key] <= 10:
-            raise ValueError(f'خصم يوم {label} يجب أن يكون بين 0 و 10')
+    try:
+        absence = values['absence_deduction_days'] = Decimal(str(values['absence_deduction_days']))
+    except InvalidOperation:
+        raise ValueError('خصم يوم الغياب يجب أن يكون رقماً')
+    if not absence.is_finite() or not 0 <= absence <= 10:
+        raise ValueError('خصم يوم الغياب يجب أن يكون بين 0 و 10')
 
     for key in _FLAGS:
         if not isinstance(values[key], bool):
@@ -92,7 +97,7 @@ def save_settings(changes, user):
     """يدمج التغييرات مع الإعدادات السارية ويحفظها صفاً جديداً. ValueError إن كانت غير صالحة."""
     if not isinstance(changes, dict) or not changes:
         raise ValueError('لا توجد إعدادات للحفظ')
-    values = {**DEFAULTS, **_stored()[0], **changes}
+    values = _without_retired({**DEFAULTS, **_stored()[0], **changes})
     parse(values)
     db.session.add(PayrollSetting(values=values, changed_by_id=user.id, changed_by_name=user.username))
     db.session.commit()
