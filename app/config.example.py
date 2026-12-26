@@ -48,7 +48,8 @@ class Config:
     #   period_start_day: أول يوم في دورة الراتب (26 = من 26 الشهر السابق إلى 25 الحالي)
     #   month_days: قسمة الراتب على أيام الدورة 'period'، أو أيام شهر نهايتها 'end_month'، أو رقم ثابت مثل 30
     #   absence_deduction_days: كم يوم راتب يُخصم عن كل يوم غياب بلا إجازة
-    # مثال sdi: نفس القيم مع 'period_start_day': 26
+    #   deduct_delays: خصم التأخير والخروج المبكر (False = الغياب فقط)
+    # مثال sdi: نفس القيم مع 'period_start_day': 26 و 'deduct_delays': False
     PAYROLL = {
         'period_start_day': 1,
         'month_days': 'period',

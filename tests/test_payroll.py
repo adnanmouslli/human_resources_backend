@@ -133,7 +133,21 @@ class PayrollBase(CurrencyTestBase):
         self.assertEqual(r.status_code, 200, r.get_json())
         body = r.get_json()
         self.assertFalse(body.get('failed'), body['notes'])
+        self.check_breakdown(body)
         return body
+
+    def check_breakdown(self, r):
+        """مجموع البنود = المجموع المعروض، ومجموع أيام كل بند = البند (إلا إن وصل الخصم لسقف الراتب)."""
+        def total(rows):
+            return sum((Decimal(x['amount']) for x in rows), Decimal('0'))
+        for kind, lines in r['breakdown'].items():
+            self.assertAlmostEqual(total(lines), Decimal(r[kind]), 6)
+            for line in lines:
+                if line['items'] and 'محدود' not in line['detail']:
+                    self.assertAlmostEqual(total(line['items']), Decimal(line['amount']), 6)
+
+    def lines(self, r, kind='deductions'):
+        return {x['label']: (round(Decimal(x['amount']), 2), len(x['items'])) for x in r['breakdown'][kind]}
 
     def net(self, *a, **kw):
         return round(Decimal(self.pay(*a, **kw)['net_salary']), 2)
@@ -167,6 +181,9 @@ class SdiPayrollTest(PayrollBase):
                  M.EmployeeSalaryComponent(employee_id=self.worker.id, name='نقل', amount=31, component_type='addition'),
                  M.EmployeeDayAllowance(employee_id=self.worker.id, name='مهمة', amount=10, allowance_date=inside))
         self.assertEqual(self.net(), 3100 + 200 - 50 - 500 + 31 + 10)
+        r = self.pay()
+        self.assertEqual(self.lines(r), {'الجزاءات': (50, 1), 'السلف': (500, 1)})
+        self.assertEqual(self.lines(r, 'additions'), {'نقل': (31, 0), 'بدلات ليوم محدد': (10, 1), 'المكافآت': (200, 1)})
 
     def test_leaves_and_holidays_not_deducted_nor_added(self):
         d = self.workdays()
@@ -238,6 +255,28 @@ class SdiPayrollTest(PayrollBase):
         self.punch(self.worker, days=d[:1], checkInTime=time(8, 30))
         self.punch(self.worker, days=d[1:2], checkOutTime=time(19))
         self.assertEqual(self.net(), 3100 - 60 + 20)
+        r = self.pay()
+        self.assertEqual(self.lines(r), {'التأخير والخروج المبكر': (60, 1)})
+        self.assertEqual(self.lines(r, 'additions'), {'الإضافي': (20, 1)})
+        # بلا خصم تأخير: الغياب وحده يُخصم، والدقائق تبقى للعرض
+        M.Attendance.query.filter_by(empId=self.worker.id, createdAt=d[5]).delete()
+        db.session.commit()
+        self.app.config['PAYROLL'] = {**SDI, 'deduct_delays': False}
+        r = self.pay()
+        self.assertEqual(round(Decimal(r['net_salary']), 2), 3100 - 100 + 20)
+        self.assertEqual(self.lines(r), {'الغياب': (100, 1)})
+        self.assertEqual(r['breakdown']['deductions'][0]['items'][0]['date'], d[5].isoformat())
+        self.assertEqual(r['system_details']['total_delay_minutes'], 30)
+
+    def test_employee_without_job_title_follows_shift(self):
+        e = self.make('بلا مسمى', position=None)
+        self.punch(e, skip=self.workdays()[:2])
+        self.assertEqual(self.net(e), 2900)
+        r = self.call('post', '/api/payroll/calculate-period',
+                      {'start_date': START.isoformat(), 'end_date': END.isoformat()}).get_json()
+        self.assertIn(e.id, [x['employee_id'] for x in r['employees_by_system']['shift_system']])
+        self.app.config['PAYROLL'] = {}
+        self.assertEqual(self.pay(e)['system_type'], 'none')
 
     def test_monthly_and_hourly_systems(self):
         d = self.workdays()
