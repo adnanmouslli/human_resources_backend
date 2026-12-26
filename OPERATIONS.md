@@ -229,6 +229,9 @@ git push origin production                     # يُنصح (السكربت يح
 
 ## 9. سجل التغييرات
 
+### 2026-12-26 (خطأ 500 في ملف الموظف — backend فقط)
+- `GET employees/<id>` كان يفشل لموظف له أكثر من صورة (ظهر في jana)؛ الآن يعيد أحدث صورة.
+
 ### 2026-12-26 (إغلاق ثغرة قراءة الرواتب — نُشر لكل الزبائن: backend `b5e035c`)
 - كان أي حساب مسجّل يستطيع قراءة راتب أي موظف عبر الـ API: `payroll/employee/<id>/period`، `reports/payslip/<id>/period`، `payslip/<id>/preview`،
   `payslip/batch/html`، `GET employees/<id>`. الآن 403 لمن هو خارج النطاق (سجله هو، أو نطاق المدير، أو من يرى الكل).

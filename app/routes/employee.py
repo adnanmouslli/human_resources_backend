@@ -1019,6 +1019,7 @@ def get_employee(user, id):
             .filter_by(employee_id=employee.id, label=EMPLOYEE_PHOTO_LABEL)
             .order_by(EmployeeAttachment.created_at.desc(), EmployeeAttachment.id.desc())
             .with_entities(EmployeeAttachment.id)
+            .limit(1)
             .scalar()
         ),
     }), 200

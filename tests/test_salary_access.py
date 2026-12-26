@@ -92,6 +92,15 @@ class SalaryAccessTest(CurrencyTestBase):
         self.current = self.user('employee', employee_id=self.me.id)
         self.assertEqual(self.call('get', '/api/employees/99999').status_code, 404)
 
+    def test_employee_with_several_photos_returns_latest(self):
+        photos = [M.EmployeeAttachment(employee_id=self.me.id, label=_real.employee_routes.EMPLOYEE_PHOTO_LABEL,
+                                       file_path=f'{n}.jpg', original_filename=f'{n}.jpg') for n in 'ab']
+        for p in photos:
+            db.session.add(p)
+            db.session.commit()
+        r = self.call('get', f'/api/employees/{self.me.id}')
+        self.assertEqual((r.status_code, r.get_json()['photo_attachment_id']), (200, photos[1].id))
+
     def test_department_head_salary_hidden_from_others(self):
         head = self.user('department_head', employee_id=self.other.id)
         db.session.add(M.UserDepartmentHead(user_id=head.id, department_id=self.dept.id, role_type='head'))
